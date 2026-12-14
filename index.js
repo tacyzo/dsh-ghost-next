@@ -32,7 +32,8 @@ export const Config = z.object({
   timeoutMs: z.number().default(30000).description('单次预测请求的超时（毫秒）。').volatile(),
   cooldownMs: z.number().default(0).description('同一会话两次预测之间的最小间隔（毫秒）。').volatile(),
   minTranscriptChars: z.number().default(40).description('对话内容少于这么多字符时不预测。').volatile(),
-  maxChars: z.number().default(48).description('预测候选、草稿续写、历史前缀补全共用的最大字数（含标点），默认 48。超出时优先在标点处截短，否则加省略号。').volatile(),
+  maxChars: z.number().default(48).description('预测候选的最大字数（含标点），默认 48。超出时优先在标点处截短，否则加省略号。').volatile(),
+  maxInlineChars: z.number().default(24).description('草稿续写与历史前缀补全共用的最大字数（含标点），默认 24，比预测更短。超出时优先在标点处截短，否则加省略号。').volatile(),
   maxOutputTokens: z.number().default(900).description('预测调用的输出令牌上限。').volatile(),
   provider: z.string().default('').description('可选：指定预测使用的 provider；与 model 同时填写才生效。留空则沿用当前会话的模型。').volatile(),
   model: z.string().default('').description('可选：指定预测使用的模型；与 provider 同时填写才生效。').volatile(),
@@ -196,6 +197,7 @@ const BOOLEAN_SETTINGS = ['enabled', 'streaming', 'draftContinuation', 'historyP
 const NUMBER_SETTINGS = {
   candidates: [1, 3],
   maxChars: [10, 500],
+  maxInlineChars: [4, 200],
   timeoutMs: [1000, 180000],
   typewriterMs: [0, 200],
   cooldownMs: [0, 600000],
@@ -263,6 +265,7 @@ export function apply(ctx, config) {
       cooldownMs: Math.max(0, num('cooldownMs', 0)),
       minTranscriptChars: Math.max(0, num('minTranscriptChars', 40)),
       maxChars: Math.max(10, num('maxChars', 48)),
+      maxInlineChars: Math.max(4, Math.min(200, Math.round(num('maxInlineChars', 24)))),
       maxOutputTokens: Math.max(50, num('maxOutputTokens', 900)),
       provider: text('provider', ''),
       model: text('model', ''),
@@ -282,6 +285,7 @@ export function apply(ctx, config) {
       showKeyHint: o.showKeyHint,
       candidates: o.candidates,
       maxChars: o.maxChars,
+      maxInlineChars: o.maxInlineChars,
       timeoutMs: o.timeoutMs,
       cooldownMs: o.cooldownMs,
       minTranscriptChars: o.minTranscriptChars,
@@ -773,11 +777,11 @@ export function apply(ctx, config) {
       const onDelta = o.streaming
         ? (raw) => {
             if (inlineMap.get(sessionId) !== rec) return;
-            rec.text = cleanContinuation(raw, draft, o.maxChars);
+            rec.text = cleanContinuation(raw, draft, o.maxInlineChars);
           }
         : undefined;
       const result = await complete(route.provider, route.model, inlinePrompt(session, draft), sessionId, controller, {
-        system: INLINE_SYSTEM + `\n\n硬性上限：续写不超过 ${o.maxChars} 个字符（含标点）。`,
+        system: INLINE_SYSTEM + `\n\n硬性上限：续写不超过 ${o.maxInlineChars} 个字符（含标点）。`,
         maxTokens: 160,
         maxRaw: 400,
         timeoutMs: Math.min(o.timeoutMs, 12000),
@@ -785,7 +789,7 @@ export function apply(ctx, config) {
       });
       if (inlineMap.get(sessionId) !== rec) return;
       if (controller.signal.aborted && rec.text === '') return;
-      rec.text = cleanContinuation(result.text, draft, o.maxChars);
+      rec.text = cleanContinuation(result.text, draft, o.maxInlineChars);
       rec.done = true;
     } catch (error) {
       trace(`inline failed ${describeError(error)}`);

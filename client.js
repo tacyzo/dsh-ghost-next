@@ -301,8 +301,14 @@ window.__ModuleLoader__.load({
       const streamingNow = item?.streaming === true;
 
       // Inline (draft) ghosts: local history prefix first, otherwise the model's continuation.
-      const inlineActive = enabled && !running && draft !== '' && plain;
-      const maxGuessChars = Number.isFinite(ui.maxChars) ? Math.max(10, Math.min(500, Math.round(ui.maxChars))) : 48;
+      // After the user accepts a completion/prediction, do not immediately complete the
+      // resulting draft again (that used to chain into ever-longer text); wait for the
+      // next edit.
+      const suppressDraftRef = React.useRef('');
+      const acceptedDraft = suppressDraftRef.current;
+      const acceptSuppressed = acceptedDraft !== '' && draft === acceptedDraft;
+      const inlineActive = enabled && !running && draft !== '' && plain && !acceptSuppressed;
+      const maxGuessChars = Number.isFinite(ui.maxInlineChars) ? Math.max(4, Math.min(200, Math.round(ui.maxInlineChars))) : 24;
       let historySuffixText = null;
       if (inlineActive && ui.historyPrefix === true) {
         const rawSuffix = historySuffix(history, draft);
@@ -336,6 +342,9 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (dismissDraft !== '' && dismissDraft !== draft) setDismissDraft('');
       }, [draft, dismissDraft]);
+      React.useEffect(() => {
+        if (suppressDraftRef.current !== '' && suppressDraftRef.current !== draft) suppressDraftRef.current = '';
+      }, [draft]);
 
       // Draft continuation requests: debounce after a pause, cancel on every further keystroke.
       const sentRef = React.useRef({ sessionId: '', draft: '' });
@@ -351,7 +360,7 @@ window.__ModuleLoader__.load({
           void postContinue(sent.sessionId, '');
           sentRef.current = { sessionId, draft: '' };
         }
-        const canCall = enabled && ui.draftContinuation === true && !running && draft.trim() !== '' && !hasHistoryMatch;
+        const canCall = enabled && ui.draftContinuation === true && !running && draft.trim() !== '' && !hasHistoryMatch && !acceptSuppressed;
         if (!canCall) return undefined;
         const cur = sentRef.current;
         if (cur.sessionId === sessionId && cur.draft === draft) return undefined;
@@ -366,7 +375,7 @@ window.__ModuleLoader__.load({
             timerRef.current = null;
           }
         };
-      }, [draft, sessionId, enabled, ui.draftContinuation, running, hasHistoryMatch]);
+      }, [draft, sessionId, enabled, ui.draftContinuation, running, hasHistoryMatch, acceptSuppressed]);
       React.useEffect(() => () => {
         if (timerRef.current !== null) clearTimeout(timerRef.current);
         const sent = sentRef.current;
@@ -380,13 +389,13 @@ window.__ModuleLoader__.load({
         ? {
             mode: 'placeholder',
             accept: () => {
+              suppressDraftRef.current = chosen;
               if (typeof inputActions?.setDraft === 'function') inputActions.setDraft(chosen);
             },
             cycle: (step) => {
-              if (count <= 1) {
-                if (typeof inputActions?.setDraft === 'function') inputActions.setDraft(chosen);
-                return;
-              }
+              // Tab only cycles prediction candidates; it never accepts or fills.
+              // With a single candidate there is nothing else to show.
+              if (count <= 1) return;
               setPicked({ key: itemKey, index: (((index + step) % count) + count) % count });
             },
             dismiss: () => setDismissed({ key: itemKey, on: true }),
@@ -395,7 +404,10 @@ window.__ModuleLoader__.load({
           ? {
               mode: 'inline',
               accept: () => {
-                if (typeof inputActions?.setDraft === 'function') inputActions.setDraft(draft + suffix);
+                const nextDraft = draft + suffix;
+                // Do not chain another completion onto the just-accepted draft.
+                suppressDraftRef.current = nextDraft;
+                if (typeof inputActions?.setDraft === 'function') inputActions.setDraft(nextDraft);
               },
               dismiss: () => setDismissDraft(draft),
             }
@@ -541,6 +553,22 @@ window.__ModuleLoader__.load({
           el.style.left = `${Math.round(caretRect.left - br.left)}px`;
           let top = Math.round(caretRect.top - br.top);
           el.style.top = `${top}px`;
+          // Single-line only: if the full completion would not fit on the rest of the
+          // current line (it would have to wrap onto the next line), do not show it.
+          const measure = el.querySelector('.dsh-gn-measure');
+          const hostRect = styleHost.getBoundingClientRect();
+          const editorCs = window.getComputedStyle(editor);
+          const editorRect = editor.getBoundingClientRect();
+          const rightEdge = Math.min(
+            hostRect.right - (parseFloat(cs.paddingRight) || 0),
+            editorRect.right - (parseFloat(editorCs.paddingRight) || 0),
+          );
+          const available = rightEdge - caretRect.left;
+          const ghostWidth = measure ? Math.max(measure.getBoundingClientRect().width, measure.scrollWidth || 0) : 0;
+          if (!(ghostWidth > 0) || !(available > 0) || ghostWidth > available + 0.5) {
+            el.style.visibility = 'hidden';
+            return;
+          }
           // Measure the ghost's glyph box and align its bottom with the last typed
           // character's glyph box. This absorbs line-height / baseline differences.
           const span = el.querySelector('.dsh-gn-text');
@@ -580,6 +608,12 @@ window.__ModuleLoader__.load({
             'aria-hidden': true,
           },
           h('style', { key: 'style', dangerouslySetInnerHTML: { __html: GHOST_CSS } }),
+          h('span', {
+            key: 'measure',
+            className: 'dsh-gn-text dsh-gn-measure',
+            'aria-hidden': true,
+            style: { position: 'absolute', left: 0, top: 0, display: 'inline-block', visibility: 'hidden', pointerEvents: 'none', whiteSpace: 'pre', overflow: 'visible', maxHeight: 'none', maxWidth: 'none' },
+          }, suffix),
           h('span', { key: 'text', className: 'dsh-gn-text', style: { display: 'inline', overflow: 'visible', maxHeight: 'none', whiteSpace: 'pre' } }, typedSuffix),
         );
       }
@@ -589,8 +623,8 @@ window.__ModuleLoader__.load({
         h('span', { key: 'text', className: 'dsh-gn-text' }, typedChosen),
       ];
       if (ui.showKeyHint === true && !streamingNow && typingDone) {
-        // With one candidate Tab also accepts (there is nothing to cycle through),
-        // so the hint shows Tab for it too instead of only ↵.
+        // Tab only cycles candidates (for a single one it just stays put); Enter fills.
+        // Hints: one candidate → “Tab”; two+ → “Tab 1/2”, “Tab 1/3”, … always with ↵.
         children.push(h('span', { key: 'tab', className: 'dsh-gn-key' }, count > 1 ? `Tab ${index + 1}/${count}` : 'Tab'));
         children.push(h('span', { key: 'enter', className: 'dsh-gn-key' }, '↵'));
       }

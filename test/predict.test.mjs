@@ -44,7 +44,9 @@ test('pickCandidates clips over-long lines instead of dropping them', () => {
   const capped = pickCandidates(long, { maxCandidates: 3, maxChars: 20 });
   assert.equal(capped.length, 1);
   assert.ok([...capped[0]].length <= 20);
-  assert.ok(capped[0].endsWith('，') || capped[0].endsWith('…'));
+  // A clause cut drops the separator so the ghost never looks unfinished.
+  assert.equal(capped[0], '这是一条很长的预测候选，里面有很多细节');
+  assert.ok(!/[，,、；;：:]$/.test(capped[0]));
   const plain = pickCandidates('一二三四五六七八九十十一十二十三', { maxCandidates: 3, maxChars: 10 });
   assert.equal(plain[0], '一二三四五六七八九…');
   const defaultCap = pickCandidates('很长'.repeat(100), { maxCandidates: 3 });

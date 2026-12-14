@@ -298,7 +298,9 @@ test('draft continuation uses the shorter maxInlineChars budget', async () => {
   }
   assert.ok(state.json.inline.text.length > 0);
   assert.ok([...state.json.inline.text].length <= 24, 'continuation stays within maxInlineChars=24');
-  assert.ok(state.json.inline.text.endsWith('，') || state.json.inline.text.endsWith('。') || state.json.inline.text.endsWith('…'));
+  // Cut before the clause comma: no dangling ，、；： at the end.
+  assert.equal(state.json.inline.text, '，这部分是模型给出的非常长的续写内容');
+  assert.ok(!/[，,、；;：:]$/.test(state.json.inline.text));
 });
 
 test('settings API validates and saves toggles', async () => {

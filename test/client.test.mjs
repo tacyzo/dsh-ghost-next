@@ -64,7 +64,12 @@ test('prediction hint label and cycling semantics', () => {
 test('inline completions are clipped to the shorter inline budget and single-line', () => {
   const suffix = clipSuffix('看一下dsh-meme的设置页和你的，解释的字可以精简然后字号小点，界面做好看一点。', 24);
   assert.ok([...suffix].length <= 24);
-  assert.ok(suffix.endsWith('，') || suffix.endsWith('。') || suffix.endsWith('…'));
+  // Ends on a word (的), never on a dangling comma.
+  assert.equal(suffix, '看一下dsh-meme的设置页和你的');
+  assert.ok(!/[，,、；;：:]$/.test(suffix));
+  const errorSuffix = clipSuffix('个是什么错误，sandboxie-plus，它不是沙盘本身的错', 24);
+  assert.equal(errorSuffix, '个是什么错误，sandboxie-plus');
+  assert.ok(!/[，,、；;：:]$/.test(errorSuffix));
   const plain = clipSuffix('很长'.repeat(60), 24);
   assert.equal([...plain].length, 24);
   assert.ok(plain.endsWith('…'));

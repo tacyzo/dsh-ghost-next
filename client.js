@@ -55,12 +55,23 @@ window.__ModuleLoader__.load({
       if (chars.length <= maxChars) return chars.join('');
       const head = chars.slice(0, maxChars);
       const minCut = Math.floor(maxChars * 0.5);
-      for (const marks of ['。！？!?；;', '，,、']) {
-        for (let i = head.length - 1; i >= minCut; i -= 1) {
-          if (marks.includes(head[i])) return head.slice(0, i + 1).join('').trim();
+      // Keep a complete sentence terminator.
+      for (let i = head.length - 1; i >= minCut; i -= 1) {
+        if ('。！？!?…'.includes(head[i])) return head.slice(0, i + 1).join('').trim();
+      }
+      // Cut before a clause separator and drop it, so the ghost ends on a word
+      // (never on a dangling comma/顿号/semicolon/colon that looks truncated).
+      for (let i = head.length - 1; i >= minCut; i -= 1) {
+        if ('，,、；;：:'.includes(head[i])) {
+          const before = head.slice(0, i).join('').trim();
+          if (before !== '') return before;
         }
       }
-      return chars.slice(0, Math.max(1, maxChars - 1)).join('') + '…';
+      // Hard cut: word characters plus an ellipsis.
+      let cut = chars.slice(0, Math.max(1, maxChars - 1));
+      while (cut.length > 0 && '，,、；;：:。！？!?…'.includes(cut[cut.length - 1])) cut.pop();
+      if (cut.length === 0) cut = chars.slice(0, Math.max(1, maxChars - 1));
+      return cut.join('') + '…';
     }
 
     function inComposer(target) {

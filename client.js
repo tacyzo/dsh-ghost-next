@@ -589,7 +589,9 @@ window.__ModuleLoader__.load({
         h('span', { key: 'text', className: 'dsh-gn-text' }, typedChosen),
       ];
       if (ui.showKeyHint === true && !streamingNow && typingDone) {
-        if (count > 1) children.push(h('span', { key: 'tab', className: 'dsh-gn-key' }, `Tab ${index + 1}/${count}`));
+        // With one candidate Tab also accepts (there is nothing to cycle through),
+        // so the hint shows Tab for it too instead of only ↵.
+        children.push(h('span', { key: 'tab', className: 'dsh-gn-key' }, count > 1 ? `Tab ${index + 1}/${count}` : 'Tab'));
         children.push(h('span', { key: 'enter', className: 'dsh-gn-key' }, '↵'));
       }
       return h(

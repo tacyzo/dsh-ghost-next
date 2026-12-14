@@ -48,7 +48,8 @@
     }
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": ">=3.18.4 <4"

@@ -69,6 +69,17 @@ window.__ModuleLoader__.load({
       return document.querySelector('[data-composer-card]') === null;
     }
 
+    /** Pure helper for prediction candidate cycling: never accepts, only wraps. */
+    function cycleIndex(index, count, step) {
+      if (!(count > 1)) return 0;
+      return (((index + step) % count) + count) % count;
+    }
+
+    /** Key-hint label: one candidate → "Tab"; two → "Tab 1/2"; three → "Tab 1/3". */
+    function hintLabel(index, count) {
+      return count > 1 ? `Tab ${index + 1}/${count}` : 'Tab';
+    }
+
     async function postContinue(sessionId, draft) {
       try {
         await fetch(`${API}/continue`, {
@@ -396,7 +407,7 @@ window.__ModuleLoader__.load({
               // Tab only cycles prediction candidates; it never accepts or fills.
               // With a single candidate there is nothing else to show.
               if (count <= 1) return;
-              setPicked({ key: itemKey, index: (((index + step) % count) + count) % count });
+              setPicked({ key: itemKey, index: cycleIndex(index, count, step) });
             },
             dismiss: () => setDismissed({ key: itemKey, on: true }),
           }
@@ -556,11 +567,21 @@ window.__ModuleLoader__.load({
           // Single-line only: if the full completion would not fit on the rest of the
           // current line (it would have to wrap onto the next line), do not show it.
           const measure = el.querySelector('.dsh-gn-measure');
-          const hostRect = styleHost.getBoundingClientRect();
+          // Use the nearest block element inside the editor (not an inline token
+          // span) as the line-width reference, bounded by the editor itself.
+          let block = styleHost;
+          try {
+            const p = styleHost.closest ? styleHost.closest('p, [data-composer-input]') : null;
+            if (p && editor.contains(p)) block = p;
+          } catch {
+            // keep styleHost
+          }
+          const hostRect = block.getBoundingClientRect();
+          const blockCs = window.getComputedStyle(block);
           const editorCs = window.getComputedStyle(editor);
           const editorRect = editor.getBoundingClientRect();
           const rightEdge = Math.min(
-            hostRect.right - (parseFloat(cs.paddingRight) || 0),
+            hostRect.right - (parseFloat(blockCs.paddingRight) || 0) - (parseFloat(blockCs.borderRightWidth) || 0),
             editorRect.right - (parseFloat(editorCs.paddingRight) || 0),
           );
           const available = rightEdge - caretRect.left;
@@ -625,7 +646,7 @@ window.__ModuleLoader__.load({
       if (ui.showKeyHint === true && !streamingNow && typingDone) {
         // Tab only cycles candidates (for a single one it just stays put); Enter fills.
         // Hints: one candidate → “Tab”; two+ → “Tab 1/2”, “Tab 1/3”, … always with ↵.
-        children.push(h('span', { key: 'tab', className: 'dsh-gn-key' }, count > 1 ? `Tab ${index + 1}/${count}` : 'Tab'));
+        children.push(h('span', { key: 'tab', className: 'dsh-gn-key' }, hintLabel(index, count)));
         children.push(h('span', { key: 'enter', className: 'dsh-gn-key' }, '↵'));
       }
       return h(
@@ -831,6 +852,7 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'remote', 'remote.settings'],
+      __test: { clipSuffix, historySuffix, cycleIndex, hintLabel },
       apply(ctx) {
         const remote = ctx.get('remote');
         const readSettings = () => remote?.settings;

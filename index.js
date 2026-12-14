@@ -80,6 +80,20 @@ function isText(value) {
   return typeof value === 'string' && value.trim() !== '';
 }
 
+/**
+ * The root context, when this Cordis version exposes it to an unprivileged
+ * plugin. Cordis 4.2 throws "cannot get property root without inject" while
+ * computing `ctx.root` for some scoped plugins, so this must stay guarded.
+ */
+function getRoot(ctx) {
+  try {
+    const root = ctx.root;
+    return root && root !== ctx ? root : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function truncate(text, max) {
   if (text.length <= max) return text;
   const head = Math.ceil(max * 0.6);
@@ -206,7 +220,8 @@ export function apply(ctx, config) {
   }
 
   function llmService() {
-    for (const holder of [ctx, ctx.root]) {
+    for (const holder of [ctx, getRoot(ctx)]) {
+      if (holder === undefined) continue;
       try {
         const service = holder?.get?.('llm');
         if (service && typeof service.stream === 'function') return service;
@@ -533,14 +548,16 @@ export function apply(ctx, config) {
     return true;
   }
   attachBus(ctx, 'ctx');
-  if (ctx.root && ctx.root !== ctx) attachBus(ctx.root, 'root');
+  const rootCtx = getRoot(ctx);
+  if (rootCtx !== undefined) attachBus(rootCtx, 'root');
 
   // Some versions do not deliver session/event through this context: look at the
   // session logs every few seconds and pick up turn/end records we have not seen.
   const scanned = new Map();
   function sessionSources() {
     const out = new Map();
-    for (const holder of [ctx, ctx.root]) {
+    for (const holder of [ctx, getRoot(ctx)]) {
+      if (holder === undefined) continue;
       try {
         const store = holder?.sessions ?? holder?.get?.('sessions');
         const list = store?.list?.();
@@ -579,7 +596,8 @@ export function apply(ctx, config) {
   const watchdog = setTimeout(() => {
     if (eventSeen > 0) return;
     trace(`bus silent 8s attached=${attached}; retry on root and sessions`);
-    if (ctx.root && ctx.root !== ctx) attachBus(ctx.root, 'root-retry');
+    const rootRetry = getRoot(ctx);
+    if (rootRetry !== undefined) attachBus(rootRetry, 'root-retry');
     attachBus(ctx.sessions, 'store');
   }, 8000);
   watchdog.unref?.();

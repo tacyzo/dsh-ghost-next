@@ -1,6 +1,6 @@
 {
   "name": "dsh-ghost-next",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Next-message prediction drawn in the composer's native placeholder seat: plain gray text, up to three candidates, Tab cycles, Enter fills the draft, Esc dismisses, never sends.",
   "type": "module",
   "license": "MIT",

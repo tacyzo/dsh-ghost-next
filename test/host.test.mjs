@@ -7,20 +7,60 @@ import { join } from 'node:path';
 const home = mkdtempSync(join(tmpdir(), 'ghost-next-test-'));
 process.env.DSH_HOME = home;
 
-const { apply, Config } = await import('../index.js');
+const { apply, Config, sanitizeSettingsPatch } = await import('../index.js');
+
+class FakeReq {
+  constructor(method, url, body) {
+    this.method = method;
+    this.url = url;
+    this.body = body === undefined ? undefined : JSON.stringify(body);
+    this.socket = { remoteAddress: '127.0.0.1' };
+    this.headers = {};
+  }
+  async *[Symbol.asyncIterator]() {
+    if (this.body !== undefined) yield Buffer.from(this.body);
+  }
+}
+class FakeRes {
+  constructor() {
+    this.status = 0;
+    this.headers = null;
+    this.body = '';
+  }
+  writeHead(status, headers) {
+    this.status = status;
+    this.headers = headers || {};
+  }
+  end(chunk) {
+    if (chunk) this.body += String(chunk);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(check, ms = 2500) {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    if (check()) return true;
+    await sleep(10);
+  }
+  return false;
+}
 
 function makeHarness(reply) {
   // Fresh mirror for every scenario so restored cache state cannot leak between tests.
   rmSync(join(home, 'ghost-next', 'cache.json'), { force: true });
   const listeners = new Map();
   const updates = [];
+  const routes = new Map();
+  const sessions = new Map();
   let calls = 0;
   const llm = {
     stream() {
       calls += 1;
+      const out = typeof reply === 'function' ? reply() : reply;
+      if (out && typeof out[Symbol.asyncIterator] === 'function') return out;
       return (async function* () {
-        const text = typeof reply === 'function' ? reply() : reply;
-        yield { type: 'text-delta', text };
+        yield { type: 'text-delta', text: out };
         yield { type: 'finish', reason: { kind: 'stop' } };
       })();
     },
@@ -32,7 +72,10 @@ function makeHarness(reply) {
     logger: { warn() {} },
     root: null,
     llm,
-    sessions: { list: () => [] },
+    sessions: {
+      list: () => [...sessions.values()],
+      get: (id) => sessions.get(id),
+    },
     settings: {
       async update(ns, patch) {
         updates.push({ ns, patch });
@@ -48,13 +91,48 @@ function makeHarness(reply) {
       if (name === 'sessions') return ctx.sessions;
       return undefined;
     },
-    inject() {},
+    inject(deps, cb) {
+      if (Array.isArray(deps) && deps.includes('webServer')) {
+        cb({
+          webServer: {
+            register(route) {
+              routes.set(route.path, route.handler);
+              return () => {};
+            },
+          },
+          connection: { admit: () => undefined },
+          effect: (fn) => {
+            try {
+              fn();
+            } catch {
+              // ignore
+            }
+            return () => {};
+          },
+          get: () => undefined,
+        });
+      }
+    },
   };
   apply(ctx, {});
   const emit = (event, session) => {
     for (const fn of listeners.get('session/event') ?? []) fn(session, event);
   };
-  return { updates, emit, calls: () => calls };
+  const call = async (path, method, query = '', body) => {
+    const handler = routes.get(path);
+    if (!handler) throw new Error('no route ' + path);
+    const res = new FakeRes();
+    handler(new FakeReq(method, path + query, body), res);
+    await sleep(40);
+    let json = null;
+    try {
+      json = JSON.parse(res.body);
+    } catch {
+      // not JSON
+    }
+    return { status: res.status, body: res.body, json };
+  };
+  return { updates, emit, calls: () => calls, sessions, routes, call };
 }
 
 function makeSession(id = 's-test') {
@@ -75,16 +153,6 @@ function makeSession(id = 's-test') {
   };
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(check, ms = 2500) {
-  const start = Date.now();
-  while (Date.now() - start < ms) {
-    if (check()) return true;
-    await sleep(10);
-  }
-  return false;
-}
-
 test('after a completed turn the host publishes cleaned candidates', async () => {
   const h = makeHarness('继续把剩下的测试补完\n先跑一遍全量测试\n暂时不用提交');
   const session = makeSession();
@@ -98,6 +166,7 @@ test('after a completed turn the host publishes cleaned candidates', async () =>
   assert.deepEqual(payload.items[0].candidates, ['继续把剩下的测试补完', '先跑一遍全量测试', '暂时不用提交']);
   assert.equal(payload.items[0].turn, 7);
   assert.equal(payload.ui.showKeyHint, false);
+  assert.equal(payload.ui.streaming, true);
   assert.equal(h.calls(), 1);
 });
 
@@ -139,4 +208,98 @@ test('Config exposes the documented defaults', () => {
   assert.equal(value(resolved.candidates), 3);
   assert.equal(value(resolved.showKeyHint), false);
   assert.equal(value(resolved.enabled), true);
+  assert.equal(value(resolved.streaming), true);
+  assert.equal(value(resolved.draftContinuation), true);
+  assert.equal(value(resolved.historyPrefix), true);
+});
+
+test('the state API exposes ui, final item and human history for one session', async () => {
+  const h = makeHarness('继续把剩下的测试补完\n先跑一遍全量测试');
+  const session = makeSession('s-state');
+  h.sessions.set('s-state', session);
+  h.emit({ type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } }, session);
+  assert.ok(await waitFor(() => h.updates.length > 0));
+  const r = await h.call('/ghost-next/state', 'GET', '?sessionId=s-state');
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ui.enabled, true);
+  assert.equal(r.json.item.sessionId, undefined);
+  assert.deepEqual(r.json.item.candidates, ['继续把剩下的测试补完', '先跑一遍全量测试']);
+  assert.equal(r.json.item.streaming, false);
+  assert.ok(r.json.history[0].startsWith('帮我把登录页'));
+  assert.equal((await h.call('/ghost-next/state', 'GET', '')).status, 400);
+  assert.equal((await h.call('/ghost-next/state', 'POST', '?sessionId=x')).status, 405);
+});
+
+test('streaming preview shows the first line growth before the final candidates', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const h = makeHarness(async function* () {
+    yield { type: 'text-delta', text: '继续把剩下的' };
+    await gate;
+    yield { type: 'text-delta', text: '测试补完\n先跑一遍全量测试' };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  });
+  const session = makeSession('s-stream');
+  h.sessions.set('s-stream', session);
+  h.emit({ type: 'turn/end', data: { turn: 4, reason: { kind: 'completed' } } }, session);
+  assert.ok(await waitFor(() => h.routes.has('/ghost-next/state')));
+  await sleep(30);
+  const mid = await h.call('/ghost-next/state', 'GET', '?sessionId=s-stream');
+  assert.equal(mid.json.item.streaming, true);
+  assert.deepEqual(mid.json.item.candidates, ['继续把剩下的']);
+  release();
+  assert.ok(await waitFor(() => h.updates.length > 0));
+  const end = await h.call('/ghost-next/state', 'GET', '?sessionId=s-stream');
+  assert.equal(end.json.item.streaming, false);
+  assert.deepEqual(end.json.item.candidates, ['继续把剩下的测试补完', '先跑一遍全量测试']);
+});
+
+test('draft continuation streams into inline state and is cancelled on an empty draft', async () => {
+  const h = makeHarness('，顺便帮我跑一遍测试\n后续不应出现');
+  const session = makeSession('s-inline');
+  h.sessions.set('s-inline', session);
+  assert.ok(await waitFor(() => h.routes.has('/ghost-next/continue')));
+  const start = await h.call('/ghost-next/continue', 'POST', '', { sessionId: 's-inline', draft: '帮我把这个功能做完' });
+  assert.equal(start.status, 200);
+  assert.equal(start.json.active, true);
+  let state;
+  for (let i = 0; i < 30; i += 1) {
+    state = await h.call('/ghost-next/state', 'GET', '?sessionId=s-inline');
+    if (state.json.inline && state.json.inline.done) break;
+    await sleep(30);
+  }
+  assert.equal(state.json.inline.draft, '帮我把这个功能做完');
+  assert.equal(state.json.inline.text, '，顺便帮我跑一遍测试');
+  assert.equal(state.json.inline.done, true);
+  const cancel = await h.call('/ghost-next/continue', 'POST', '', { sessionId: 's-inline', draft: '' });
+  assert.equal(cancel.json.active, false);
+  const after = await h.call('/ghost-next/state', 'GET', '?sessionId=s-inline');
+  assert.equal(after.json.inline, null);
+});
+
+test('settings API validates and saves toggles', async () => {
+  const h = makeHarness('一句');
+  assert.ok(await waitFor(() => h.routes.has('/ghost-next/settings')));
+  const before = await h.call('/ghost-next/settings', 'GET');
+  assert.equal(before.json.settings.streaming, true);
+  const saved = await h.call('/ghost-next/settings', 'POST', '', { streaming: false, candidates: 99, bogus: 'x' });
+  assert.equal(saved.status, 200);
+  const update = h.updates.at(-1);
+  assert.deepEqual(update.patch, { streaming: false, candidates: 3 });
+  const bad = await h.call('/ghost-next/settings', 'POST', '', { bogus: true });
+  assert.equal(bad.status, 400);
+});
+
+test('sanitizeSettingsPatch keeps only known fields with ranges', () => {
+  assert.deepEqual(sanitizeSettingsPatch({ streaming: false, candidates: 0, maxChars: 9999, enabled: 'yes', model: 3 }), {
+    streaming: false,
+    candidates: 1,
+    maxChars: 500,
+  });
+  assert.deepEqual(sanitizeSettingsPatch({ historyPrefix: true, draftContinuation: false, reasoningEffort: 'low' }), {
+    historyPrefix: true,
+    draftContinuation: false,
+    reasoningEffort: 'low',
+  });
+  assert.deepEqual(sanitizeSettingsPatch(null), {});
 });

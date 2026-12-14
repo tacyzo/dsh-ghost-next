@@ -1,14 +1,10 @@
 /**
  * dsh-ghost-next — Client half.
  *
- * Renders the next-message suggestion in the composer's own placeholder seat:
- * same position, same font, same gray as the native placeholder; hides the
- * native placeholder while shown. No glow, no shadow, no fade.
- *
- * Keys (while the ghost is visible and the caret is in the composer):
- *   Tab / Shift+Tab  cycle candidates (fills the draft when there is only one)
- *   Enter            fill the draft; press Enter again to send
- *   Esc              dismiss until the composer is used or a new turn starts
+ * Renders the next-message suggestion in the composer's own placeholder seat
+ * (plain gray, no glow), supports streaming preview, draft continuation and
+ * local history-prefix completion, and registers a dedicated settings page in
+ * Settings → 下一句预测.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-ghost-next',
@@ -16,23 +12,26 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NAMESPACE = 'ghost-next';
-    const CHANNEL = 'hint';
-    const POLL_MS = 1000;
+    const API = '/ghost-next';
+    const POLL_MS = 180;
+    const INLINE_DEBOUNCE_MS = 550;
+
+    // ───────────────────────────── helpers ─────────────────────────────
 
     function unwrap(response) {
       let node = response;
       for (let depth = 0; depth < 4; depth += 1) {
-        if (typeof node !== 'object' || node === null) return void 0;
+        if (typeof node !== 'object' || node === null) return undefined;
         if (Array.isArray(node.namespaces)) return node;
         if (node.ok === true) { node = node.value; continue; }
         if ('result' in node) { node = node.result; continue; }
         if ('value' in node) { node = node.value; continue; }
-        return void 0;
+        return undefined;
       }
-      return void 0;
+      return undefined;
     }
 
-    function readPayload(raw) {
+    function readHintPayload(raw) {
       try {
         const parsed = JSON.parse(raw);
         return parsed && Array.isArray(parsed.items) ? parsed : null;
@@ -41,13 +40,14 @@ window.__ModuleLoader__.load({
       }
     }
 
-    const CSS = [
-      '.dsh-gn-ghost{position:absolute;top:12px;left:14px;right:12px;display:flex;align-items:baseline;gap:8px;font-family:var(--dsw-font-family);font-size:inherit;line-height:inherit;color:var(--dsw-alias-label-caption,var(--dsw-alias-label-secondary));pointer-events:none;user-select:none;z-index:1}',
-      '.dsh-gn-text{flex:1 1 auto;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;white-space:normal;word-break:break-word;overflow-wrap:anywhere;max-height:calc(2 * (24px + var(--dsh-content-font-delta,0px)))}',
-      '.dsh-gn-key{flex:none;border:.5px solid var(--dsw-alias-border-l2);border-radius:4px;padding:0 5px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}',
-      '[data-composer-card]:has([data-ghost-next]) [data-composer-placeholder]{visibility:hidden}',
-      '[data-composer-card]:has([data-ghost-next]) [data-composer-input] p:last-child:after{visibility:hidden}',
-    ].join('');
+    function historySuffix(history, draft) {
+      if (typeof draft !== 'string' || draft === '' || !Array.isArray(history)) return null;
+      for (const entry of history) {
+        if (typeof entry !== 'string' || entry.length <= draft.length) continue;
+        if (entry.startsWith(draft)) return entry.slice(draft.length);
+      }
+      return null;
+    }
 
     function inComposer(target) {
       if (target === null || target === undefined || target.isContentEditable !== true) return false;
@@ -55,42 +55,86 @@ window.__ModuleLoader__.load({
       return document.querySelector('[data-composer-card]') === null;
     }
 
+    async function postContinue(sessionId, draft) {
+      try {
+        await fetch(`${API}/continue`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ sessionId, draft }),
+        });
+      } catch {
+        // best effort
+      }
+    }
+
+    // ───────────────────────────── CSS ─────────────────────────────
+
+    const GHOST_CSS = [
+      '.dsh-gn-ghost{position:absolute;top:12px;left:14px;right:12px;display:flex;align-items:baseline;gap:8px;font-family:var(--dsw-font-family);color:var(--dsw-alias-label-caption,var(--dsw-alias-label-secondary));pointer-events:none;user-select:none;z-index:1}',
+      '.dsh-gn-text{flex:1 1 auto;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;white-space:normal;word-break:break-word;overflow-wrap:anywhere;max-height:calc(2 * (24px + var(--dsh-content-font-delta,0px)))}',
+      '.dsh-gn-key{flex:none;border:.5px solid var(--dsw-alias-border-l2);border-radius:4px;padding:0 5px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-gn-inline{left:auto;right:auto;top:auto;display:inline-block;white-space:pre;pointer-events:none;visibility:hidden;color:var(--dsw-alias-label-caption,var(--dsw-alias-label-secondary));font-family:inherit}',
+      '[data-composer-card]:has([data-ghost-next]) [data-composer-placeholder]{visibility:hidden}',
+      '[data-composer-card]:has([data-ghost-next]) [data-composer-input] p:last-child:after{visibility:hidden}',
+    ].join('');
+
+    const PAGE_CSS = [
+      '.gn-page{max-width:760px;margin:0 auto;padding:28px 24px 48px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-sans,inherit);font-size:14px;line-height:1.55}',
+      '.gn-title{margin:0 0 4px;font-size:20px;font-weight:600;letter-spacing:-.01em}',
+      '.gn-sub{margin:0 0 22px;color:var(--dsw-alias-label-secondary);font-size:13.5px}',
+      '.gn-group{margin:0 0 20px}',
+      '.gn-group-title{margin:0 0 8px 2px;font-size:13px;font-weight:600;color:var(--dsw-alias-label-secondary)}',
+      '.gn-card{border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:14px;background:var(--dsw-alias-bg-layer-1,transparent);overflow:hidden}',
+      '.gn-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 16px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18))}',
+      '.gn-row:last-child{border-bottom:none}',
+      '.gn-row-text{min-width:0}',
+      '.gn-row-label{font-size:14px;font-weight:500;line-height:1.4;margin:0}',
+      '.gn-row-hint{margin:5px 0 0;font-size:12.5px;line-height:1.55;color:var(--dsw-alias-label-secondary)}',
+      '.gn-switch{flex:none;position:relative;width:40px;height:24px;border-radius:999px;border:none;padding:0;cursor:pointer;background:var(--dsw-alias-border-l2,rgba(127,127,127,.45));transition:background .15s ease;outline-offset:2px}',
+      '.gn-switch[data-on="true"]{background:var(--dsw-alias-brand-primary,#4b6bfb)}',
+      '.gn-knob{position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s ease}',
+      '.gn-switch[data-on="true"] .gn-knob{transform:translateX(16px)}',
+      '.gn-seg{display:inline-flex;gap:6px}',
+      '.gn-seg-btn{min-width:34px;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.25));background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;cursor:pointer}',
+      '.gn-seg-btn[data-on="true"]{background:var(--dsw-alias-brand-primary,#4b6bfb);border-color:transparent;color:#fff}',
+      '.gn-foot{margin:18px 2px 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6}',
+      '.gn-error{margin:0 0 12px;padding:8px 12px;border-radius:8px;color:var(--dsw-alias-state-error-primary,#c33);font-size:12.5px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c33) 10%,transparent)}',
+      '.gn-loading{padding:30px 4px;color:var(--dsw-alias-label-secondary);font-size:13px}',
+    ].join('');
+
+    // ───────────────────────────── ghost component ─────────────────────────────
+
     function GhostNext(props) {
       const { useInput, inputActions, sessionId, useSession, readSettings } = props;
       const input = typeof useInput === 'function' ? useInput((state) => state) : undefined;
       const running = typeof useSession === 'function' ? useSession((snapshot) => snapshot?.running === true) : false;
-      const [remoteState, setRemoteState] = React.useState({ raw: '', enabled: undefined, showKeyHint: false });
 
+      const [httpState, setHttpState] = React.useState(null);
+      const httpStateRef = React.useRef(null);
+      httpStateRef.current = httpState;
+      const [fallback, setFallback] = React.useState({ raw: '', enabled: undefined, showKeyHint: false });
+
+      // Primary channel: cheap polling of the plugin's own state API.
       React.useEffect(() => {
         let alive = true;
         let timer;
-        let reading = false;
+        setHttpState(null);
         const tick = async () => {
-          if (!alive || reading) return;
-          reading = true;
+          if (!alive) return;
           try {
-            const remote = readSettings?.();
-            if (remote !== undefined) {
-              const doc = unwrap(await remote.describe());
-              const row = doc?.namespaces?.find((entry) => entry?.ns === NAMESPACE);
-              const hintRaw = row?.value?.[CHANNEL];
-              const raw = typeof hintRaw === 'string' ? hintRaw : '';
-              const enabled = row ? row.value?.enabled !== false : undefined;
-              const showKeyHint = row?.value?.showKeyHint === true;
-              if (alive) {
-                setRemoteState((prev) =>
-                  prev.raw === raw && prev.enabled === enabled && prev.showKeyHint === showKeyHint ? prev : { raw, enabled, showKeyHint },
-                );
-              }
+            const response = await fetch(`${API}/state?sessionId=${encodeURIComponent(sessionId)}`, {
+              cache: 'no-store',
+              credentials: 'same-origin',
+            });
+            if (response.ok) {
+              const data = await response.json();
+              if (alive && data && typeof data === 'object') setHttpState(data);
             }
           } catch {
-            // settings not ready yet
+            // keep the last known state; the fallback channel covers a dead API
           }
-          reading = false;
-          if (alive) {
-            const interval = document.visibilityState === 'hidden' ? POLL_MS * 5 : POLL_MS;
-            timer = setTimeout(tick, interval);
-          }
+          if (alive) timer = setTimeout(tick, document.visibilityState === 'hidden' ? 1500 : POLL_MS);
         };
         const onVisible = () => {
           if (document.visibilityState === 'hidden') return;
@@ -104,41 +148,148 @@ window.__ModuleLoader__.load({
           document.removeEventListener('visibilitychange', onVisible);
           if (timer !== undefined) clearTimeout(timer);
         };
-      }, []);
+      }, [sessionId]);
 
-      const payload = React.useMemo(() => readPayload(remoteState.raw), [remoteState.raw]);
-      const item = payload?.items?.find((entry) => entry?.sessionId === sessionId);
-      const candidates = Array.isArray(item?.candidates)
-        ? item.candidates.filter((c) => typeof c === 'string' && c.trim() !== '')
-        : [];
-      const key = `${sessionId}:${item?.rev ?? ''}:${item?.turn ?? ''}`;
-      const [picked, setPicked] = React.useState({ key: '', index: 0 });
-      const count = candidates.length;
-      const index = picked.key === key && count > 0 ? ((picked.index % count) + count) % count : 0;
-      const chosen = candidates[index] ?? '';
-      const [dismissed, setDismissed] = React.useState({ key: '', on: false });
-      const dismissedNow = dismissed.key === key && dismissed.on;
+      // Safety net: when the API is unreachable the settings row still carries the final suggestions.
+      React.useEffect(() => {
+        if (httpState !== null) return undefined;
+        let alive = true;
+        let timer;
+        let reading = false;
+        const tick = async () => {
+          if (!alive || reading) return;
+          reading = true;
+          try {
+            const remote = readSettings?.();
+            if (remote !== undefined) {
+              const doc = unwrap(await remote.describe());
+              const row = doc?.namespaces?.find((entry) => entry?.ns === NAMESPACE);
+              const hintRaw = row?.value?.hint;
+              const raw = typeof hintRaw === 'string' ? hintRaw : '';
+              const enabled = row ? row.value?.enabled !== false : undefined;
+              const showKeyHint = row?.value?.showKeyHint === true;
+              if (alive) {
+                setFallback((prev) =>
+                  prev.raw === raw && prev.enabled === enabled && prev.showKeyHint === showKeyHint ? prev : { raw, enabled, showKeyHint },
+                );
+              }
+            }
+          } catch {
+            // settings not ready yet
+          }
+          reading = false;
+          if (alive) timer = setTimeout(tick, 1000);
+        };
+        void tick();
+        return () => {
+          alive = false;
+          if (timer !== undefined) clearTimeout(timer);
+        };
+      }, [httpState === null]);
+
+      // Build effective state from HTTP or fallback.
+      let ui;
+      let item;
+      let inline = null;
+      let history = [];
+      if (httpState !== null) {
+        ui = httpState.ui || {};
+        item = httpState.item || null;
+        inline = httpState.inline || null;
+        history = Array.isArray(httpState.history) ? httpState.history : [];
+      } else {
+        const payload = readHintPayload(fallback.raw);
+        item = payload?.items?.find((entry) => entry?.sessionId === sessionId) ?? null;
+        ui = { enabled: fallback.enabled, showKeyHint: fallback.showKeyHint, streaming: false, draftContinuation: false, historyPrefix: false };
+      }
 
       const draft = typeof input?.draft === 'string' ? input.draft : '';
       const plain = input === undefined || input.phase === undefined || input.phase === 'plain';
       const empty = draft === '' && plain && (input?.attachmentIds?.length ?? 0) === 0;
-      const enabled = remoteState.enabled !== false;
-      // While the app is still waiting for the first settings response we stay hidden.
-      const visible = enabled && remoteState.enabled !== undefined && count > 0 && chosen !== '' && !running && empty && !dismissedNow;
+      const enabled = ui.enabled !== false && ui.enabled !== undefined;
 
-      // An ignored suggestion comes back once the composer is used again or a new turn starts.
+      const candidates = item && Array.isArray(item.candidates)
+        ? item.candidates.filter((c) => typeof c === 'string' && c.trim() !== '')
+        : [];
+      const itemKey = `${sessionId}:${item?.rev ?? ''}:${item?.turn ?? ''}:${item?.at ?? ''}`;
+      const [picked, setPicked] = React.useState({ key: '', index: 0 });
+      const count = candidates.length;
+      const index = picked.key === itemKey && count > 0 ? ((picked.index % count) + count) % count : 0;
+      const chosen = candidates[index] ?? '';
+      const [dismissed, setDismissed] = React.useState({ key: '', on: false });
+      const dismissedNow = dismissed.key === itemKey && dismissed.on;
+      const placeholderVisible = enabled && count > 0 && chosen !== '' && !running && empty && !dismissedNow;
+      const streamingNow = item?.streaming === true;
+
+      // Inline (draft) ghosts: local history prefix first, otherwise the model's continuation.
+      const inlineActive = enabled && !running && draft !== '' && plain;
+      let historySuffixText = null;
+      if (inlineActive && ui.historyPrefix === true) historySuffixText = historySuffix(history, draft);
+      let llmText = '';
+      if (inlineActive && ui.draftContinuation === true && inline !== null && inline.draft === draft && typeof inline.text === 'string') {
+        llmText = inline.text;
+      }
+      let suffix = '';
+      if (inlineActive) {
+        if (ui.historyPrefix === true && historySuffixText !== null) suffix = historySuffixText;
+        else if (ui.draftContinuation === true && llmText !== '') suffix = llmText;
+      }
+      const [dismissDraft, setDismissDraft] = React.useState('');
+      const inlineVisible = inlineActive && suffix !== '' && dismissDraft !== draft;
+
+      // Reset picked/dismiss state when the suggestion or draft context changes.
+      React.useEffect(() => {
+        setPicked((p) => (p.key === itemKey ? p : { key: itemKey, index: 0 }));
+      }, [itemKey]);
       React.useEffect(() => {
         if (running || !empty) setDismissed((d) => (d.on ? { key: d.key, on: false } : d));
       }, [running, empty]);
-
-      // Reset the picked candidate when the suggestion changes for this session.
       React.useEffect(() => {
-        setPicked((p) => (p.key === key ? p : { key, index: 0 }));
-      }, [key]);
+        if (dismissDraft !== '' && dismissDraft !== draft) setDismissDraft('');
+      }, [draft, dismissDraft]);
 
+      // Draft continuation requests: debounce after a pause, cancel on every further keystroke.
+      const sentRef = React.useRef({ sessionId: '', draft: '' });
+      const timerRef = React.useRef(null);
+      const hasHistoryMatch = historySuffixText !== null;
+      React.useEffect(() => {
+        const sent = sentRef.current;
+        if (timerRef.current !== null) {
+          clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+        if (sent.draft !== '' && (sent.sessionId !== sessionId || sent.draft !== draft)) {
+          void postContinue(sent.sessionId, '');
+          sentRef.current = { sessionId, draft: '' };
+        }
+        const canCall = enabled && ui.draftContinuation === true && !running && draft.trim() !== '' && !hasHistoryMatch;
+        if (!canCall) return undefined;
+        const cur = sentRef.current;
+        if (cur.sessionId === sessionId && cur.draft === draft) return undefined;
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          sentRef.current = { sessionId, draft };
+          void postContinue(sessionId, draft);
+        }, INLINE_DEBOUNCE_MS);
+        return () => {
+          if (timerRef.current !== null) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+          }
+        };
+      }, [draft, sessionId, enabled, ui.draftContinuation, running, hasHistoryMatch]);
+      React.useEffect(() => () => {
+        if (timerRef.current !== null) clearTimeout(timerRef.current);
+        const sent = sentRef.current;
+        if (sent.draft !== '') void postContinue(sent.sessionId, '');
+        sentRef.current = { sessionId: '', draft: '' };
+      }, []);
+
+      // Keyboard handling.
       const claim = React.useRef(null);
-      claim.current = visible
+      claim.current = placeholderVisible
         ? {
+            mode: 'placeholder',
             accept: () => {
               if (typeof inputActions?.setDraft === 'function') inputActions.setDraft(chosen);
             },
@@ -147,11 +298,19 @@ window.__ModuleLoader__.load({
                 if (typeof inputActions?.setDraft === 'function') inputActions.setDraft(chosen);
                 return;
               }
-              setPicked({ key, index: (((index + step) % count) + count) % count });
+              setPicked({ key: itemKey, index: (((index + step) % count) + count) % count });
             },
-            dismiss: () => setDismissed({ key, on: true }),
+            dismiss: () => setDismissed({ key: itemKey, on: true }),
           }
-        : null;
+        : inlineVisible
+          ? {
+              mode: 'inline',
+              accept: () => {
+                if (typeof inputActions?.setDraft === 'function') inputActions.setDraft(draft + suffix);
+              },
+              dismiss: () => setDismissDraft(draft),
+            }
+          : null;
 
       React.useEffect(() => {
         const onKeyDown = (event) => {
@@ -159,6 +318,20 @@ window.__ModuleLoader__.load({
           if (active === null || event.defaultPrevented || event.isComposing) return;
           if (event.ctrlKey || event.metaKey || event.altKey) return;
           if (!inComposer(event.target)) return;
+          if (active.mode === 'inline') {
+            if (event.key === 'Tab' && !event.shiftKey) {
+              event.preventDefault();
+              event.stopPropagation();
+              active.accept();
+              return;
+            }
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              active.dismiss();
+            }
+            return;
+          }
           if (event.key === 'Tab') {
             event.preventDefault();
             event.stopPropagation();
@@ -182,11 +355,10 @@ window.__ModuleLoader__.load({
         return () => document.removeEventListener('keydown', onKeyDown, true);
       }, []);
 
-      // Align with wherever the host actually paints its native placeholder.
-      // The static CSS above is the fallback for layouts where measuring fails.
+      // Placeholder-seat alignment: measure where the host actually paints its placeholder.
       const ghostRef = React.useRef(null);
       React.useLayoutEffect(() => {
-        if (!visible) return;
+        if (!placeholderVisible) return;
         const el = ghostRef.current;
         if (!el) return;
         try {
@@ -208,14 +380,70 @@ window.__ModuleLoader__.load({
         } catch {
           // keep static fallback
         }
-      }, [visible, chosen]);
+      }, [placeholderVisible, chosen]);
 
-      if (!visible) return null;
+      // Inline alignment: put the suffix right after the caret in the contenteditable editor.
+      const inlineRef = React.useRef(null);
+      React.useLayoutEffect(() => {
+        if (!inlineVisible) return;
+        const el = inlineRef.current;
+        if (!el) return;
+        try {
+          const card = typeof el.closest === 'function' ? el.closest('[data-composer-card]') : null;
+          const editor = card ? card.querySelector('[data-composer-input]') : null;
+          const parent = el.offsetParent;
+          if (!editor || !parent) return;
+          const br = parent.getBoundingClientRect();
+          let rect = null;
+          const selection = window.getSelection ? window.getSelection() : null;
+          if (selection && selection.rangeCount > 0) {
+            const range = selection.getRangeAt(0);
+            if (range.collapsed && editor.contains(range.startContainer)) {
+              const rr = range.getBoundingClientRect();
+              if (rr && (rr.left !== 0 || rr.top !== 0 || rr.height !== 0 || rr.width !== 0)) rect = rr;
+            }
+          }
+          if (!rect) {
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            range.collapse(false);
+            const rr = range.getBoundingClientRect();
+            if (rr && (rr.left !== 0 || rr.top !== 0 || rr.height !== 0)) rect = rr;
+          }
+          if (!rect) return;
+          el.style.left = `${Math.round(rect.left - br.left)}px`;
+          el.style.top = `${Math.round(rect.top - br.top)}px`;
+          const cs = window.getComputedStyle(editor);
+          for (const prop of ['fontFamily', 'fontSize', 'lineHeight', 'fontWeight', 'letterSpacing']) {
+            if (cs[prop]) el.style[prop] = cs[prop];
+          }
+          el.style.visibility = 'visible';
+        } catch {
+          // leave hidden if geometry cannot be measured
+        }
+      }, [inlineVisible, suffix, draft]);
+
+      if (!placeholderVisible && !inlineVisible) return null;
+
+      if (inlineVisible) {
+        return h(
+          'div',
+          {
+            ref: inlineRef,
+            className: 'dsh-gn-ghost dsh-gn-inline',
+            'data-ghost-next': 'inline',
+            'aria-hidden': true,
+          },
+          h('style', { key: 'style', dangerouslySetInnerHTML: { __html: GHOST_CSS } }),
+          h('span', { key: 'text', className: 'dsh-gn-text', style: { display: 'inline', overflow: 'visible', maxHeight: 'none' } }, suffix),
+        );
+      }
+
       const children = [
-        h('style', { key: 'style', dangerouslySetInnerHTML: { __html: CSS } }),
+        h('style', { key: 'style', dangerouslySetInnerHTML: { __html: GHOST_CSS } }),
         h('span', { key: 'text', className: 'dsh-gn-text' }, chosen),
       ];
-      if (remoteState.showKeyHint) {
+      if (ui.showKeyHint === true && !streamingNow) {
         if (count > 1) children.push(h('span', { key: 'tab', className: 'dsh-gn-key' }, `Tab ${index + 1}/${count}`));
         children.push(h('span', { key: 'enter', className: 'dsh-gn-key' }, '↵'));
       }
@@ -228,11 +456,158 @@ window.__ModuleLoader__.load({
           'data-ghost-next-session': sessionId,
           'data-ghost-next-index': String(index),
           'data-ghost-next-count': String(count),
+          'data-ghost-next-streaming': streamingNow ? '1' : '0',
           'aria-hidden': true,
         },
         children,
       );
     }
+
+    // ───────────────────────────── settings page ─────────────────────────────
+
+    function Switch({ checked, onChange, label }) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: 'gn-switch',
+          role: 'switch',
+          'aria-checked': checked === true,
+          'aria-label': label,
+          'data-on': checked === true ? 'true' : 'false',
+          onClick: () => onChange(!(checked === true)),
+        },
+        h('span', { className: 'gn-knob' }),
+      );
+    }
+
+    function Row({ label, hint, control }) {
+      return h('div', { className: 'gn-row' },
+        h('div', { className: 'gn-row-text' }, h('p', { className: 'gn-row-label' }, label), h('p', { className: 'gn-row-hint' }, hint)),
+        control,
+      );
+    }
+
+    function SettingsPage() {
+      const [settings, setSettings] = React.useState(null);
+      const [error, setError] = React.useState('');
+      const [busy, setBusy] = React.useState('');
+
+      React.useEffect(() => {
+        let alive = true;
+        (async () => {
+          try {
+            const response = await fetch(`${API}/settings`, { cache: 'no-store', credentials: 'same-origin' });
+            const data = await response.json();
+            if (!alive) return;
+            if (data && data.ok) setSettings(data.settings);
+            else setError(String(data?.error || '读取设置失败'));
+          } catch (e) {
+            if (alive) setError('读取设置失败：无法连接到插件接口');
+          }
+        })();
+        return () => { alive = false; };
+      }, []);
+
+      const save = async (patch) => {
+        setError('');
+        setBusy(Object.keys(patch).join(','));
+        const previous = settings;
+        setSettings((cur) => ({ ...(cur || {}), ...patch }));
+        try {
+          const response = await fetch(`${API}/settings`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(patch),
+          });
+          const data = await response.json();
+          if (!data || data.ok !== true) throw new Error(String(data?.error || '保存失败'));
+          setSettings(data.settings);
+        } catch (e) {
+          setSettings(previous);
+          setError('保存失败：' + String(e?.message || e));
+        } finally {
+          setBusy('');
+        }
+      };
+
+      if (settings === null) {
+        return h('div', { className: 'gn-page' }, h('style', { dangerouslySetInnerHTML: { __html: PAGE_CSS } }),
+          h('div', { className: 'gn-loading' }, error || '正在读取设置…'));
+      }
+
+      const on = (key) => settings[key] === true;
+      const toggle = (key) => save({ [key]: !on(key) });
+      return h(
+        'div',
+        { className: 'gn-page' },
+        h('style', { dangerouslySetInnerHTML: { __html: PAGE_CSS } }),
+        h('h1', { className: 'gn-title' }, '下一句预测 · Ghost Next'),
+        h('p', { className: 'gn-sub' }, '在聊天输入框里预测你接下来最可能发送的话。所有开关切换后立即生效，无需重启。'),
+        error ? h('div', { className: 'gn-error' }, error) : null,
+
+        h('div', { className: 'gn-group' },
+          h('div', { className: 'gn-group-title' }, '预测与显示'),
+          h('div', { className: 'gn-card' },
+            h(Row, {
+              label: '预测启用',
+              hint: '每轮回答正常结束后，在输入框的原生占位符位置显示下一句预测。关闭后完全不调用预测模型。',
+              control: h(Switch, { checked: on('enabled'), onChange: () => toggle('enabled'), label: '预测启用' }),
+            }),
+            h(Row, {
+              label: '流式逐字',
+              hint: '预测生成时边生成边显示，让灰字像打字一样逐渐长出来；关闭则整句生成完后再一次性显示。',
+              control: h(Switch, { checked: on('streaming'), onChange: () => toggle('streaming'), label: '流式逐字' }),
+            }),
+            h(Row, {
+              label: '显示按键提示',
+              hint: '在灰字末尾显示 Tab / ↵ 键位提示。默认关闭，保持与原生占位符一样的纯灰字。',
+              control: h(Switch, { checked: on('showKeyHint'), onChange: () => toggle('showKeyHint'), label: '显示按键提示' }),
+            }),
+            h(Row, {
+              label: '候选条数',
+              hint: '一次预测保留几条候选；有多条时用 Tab / Shift+Tab 切换。',
+              control: h('div', { className: 'gn-seg' },
+                ...[1, 2, 3].map((n) =>
+                  h('button', {
+                    key: n,
+                    type: 'button',
+                    className: 'gn-seg-btn',
+                    'data-on': settings.candidates === n ? 'true' : 'false',
+                    onClick: () => save({ candidates: n }),
+                  }, String(n)),
+                ),
+              ),
+            }),
+          ),
+        ),
+
+        h('div', { className: 'gn-group' },
+          h('div', { className: 'gn-group-title' }, '草稿与历史'),
+          h('div', { className: 'gn-card' },
+            h(Row, {
+              label: '草稿续写',
+              hint: '输入框里已经写了半句话并停顿约 0.5 秒后，用模型把后面的话补出来，按 Tab 接受。会额外调用一次模型。',
+              control: h(Switch, { checked: on('draftContinuation'), onChange: () => toggle('draftContinuation'), label: '草稿续写' }),
+            }),
+            h(Row, {
+              label: '历史前缀补全',
+              hint: '你打的内容正好是本会话发过的话的开头时，立刻用灰字补出剩下的部分。本地匹配，零延迟、不调用模型。',
+              control: h(Switch, { checked: on('historyPrefix'), onChange: () => toggle('historyPrefix'), label: '历史前缀补全' }),
+            }),
+          ),
+        ),
+
+        h('p', { className: 'gn-foot' },
+          '键位：草稿为空时，Tab / Shift+Tab 切换候选，Enter 把当前候选填入草稿（再按一次 Enter 才发送），Esc 忽略；',
+          '草稿续写或历史补全出现时，按 Tab 把灰字接进草稿。',
+        ),
+        h('p', { className: 'gn-foot' }, busy ? '正在保存…' : '更多参数（超时、候选长度、单独的 provider / model 等）可在 cordis.patch.yml 的 ghost-next 配置行中调整。'),
+      );
+    }
+
+    // ───────────────────────────── plugin entry ─────────────────────────────
 
     return {
       inject: ['slots', 'remote', 'remote.settings'],
@@ -248,6 +623,18 @@ window.__ModuleLoader__.load({
               label: 'Ghost Next',
             },
             (props) => h(GhostNext, { ...props, readSettings }),
+          ),
+        );
+        ctx.slots.inject('settings.section', () =>
+          ctx.slots.register(
+            { name: 'settings.section', id: 'ghost-next', order: 30, label: '下一句预测' },
+            () => h(SettingsPage),
+          ),
+        );
+        ctx.slots.inject('plugins.bundle.config', () =>
+          ctx.slots.register(
+            { name: 'plugins.bundle.config', key: 'dsh-ghost-next' },
+            () => h(SettingsPage),
           ),
         );
       },

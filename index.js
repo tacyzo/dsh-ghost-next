@@ -16,7 +16,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFil
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import z from '@deepseek-ai/schemastery';
-import { normalizeLine, pickCandidates, systemPrompt } from './lib/predict.mjs';
+import { normalizeLine, pickCandidates, systemPrompt, partialCandidate, cleanContinuation, INLINE_SYSTEM } from './lib/predict.mjs';
 
 export const name = 'dsh-ghost-next';
 export const inject = ['llm', 'sessions', 'settings'];
@@ -24,6 +24,9 @@ export const inject = ['llm', 'sessions', 'settings'];
 export const Config = z.object({
   hint: z.string().default('').volatile().description('内部传输字段，由插件写入；请勿手动编辑。'),
   enabled: z.boolean().default(true).description('总开关：关闭后每轮结束不再产生任何预测请求。').volatile(),
+  streaming: z.boolean().default(true).description('流式逐字：预测生成时边生成边显示，逐步长出来；关闭则整句生成完后一次性显示。').volatile(),
+  draftContinuation: z.boolean().default(true).description('草稿续写：输入框里已经写了半句话并停顿后，用模型把后面的话补出来（会额外调用一次模型）。').volatile(),
+  historyPrefix: z.boolean().default(true).description('历史前缀补全：你打的内容是本会话发过的话的开头时，立刻用灰字补出剩下的部分（本地匹配，不调用模型）。').volatile(),
   candidates: z.number().default(3).description('每次最多保留的候选条数（1–3）。').volatile(),
   timeoutMs: z.number().default(30000).description('单次预测请求的超时（毫秒）。').volatile(),
   cooldownMs: z.number().default(0).description('同一会话两次预测之间的最小间隔（毫秒）。').volatile(),
@@ -188,6 +191,54 @@ function readField(config, key, fallback) {
   return raw === undefined ? fallback : raw;
 }
 
+const BOOLEAN_SETTINGS = ['enabled', 'streaming', 'draftContinuation', 'historyPrefix', 'showKeyHint'];
+const NUMBER_SETTINGS = {
+  candidates: [1, 3],
+  maxChars: [10, 500],
+  timeoutMs: [1000, 180000],
+  cooldownMs: [0, 600000],
+  minTranscriptChars: [0, 100000],
+  maxOutputTokens: [50, 8000],
+};
+const EFFORT_VALUES = ['auto', 'default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * Keep only known settings fields with sane types/ranges from a client patch.
+ * Pure helper exported for tests.
+ */
+export function sanitizeSettingsPatch(input) {
+  const patch = {};
+  if (input === null || typeof input !== 'object') return patch;
+  for (const key of BOOLEAN_SETTINGS) {
+    if (typeof input[key] === 'boolean') patch[key] = input[key];
+  }
+  for (const [key, [min, max]] of Object.entries(NUMBER_SETTINGS)) {
+    if (typeof input[key] === 'number' && Number.isFinite(input[key])) {
+      patch[key] = Math.max(min, Math.min(max, Math.round(input[key])));
+    }
+  }
+  for (const key of ['provider', 'model']) {
+    if (typeof input[key] === 'string' && input[key].length <= 200) patch[key] = input[key].trim();
+  }
+  if (typeof input.reasoningEffort === 'string' && input.reasoningEffort.length <= 30) {
+    const v = input.reasoningEffort.trim();
+    if (v === '' || EFFORT_VALUES.includes(v)) patch.reasoningEffort = v === '' ? 'auto' : v;
+  }
+  return patch;
+}
+
+/** Read a bounded JSON request body from a node:http request. */
+async function readJsonBody(req, limit = 64 * 1024) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > limit) throw new Error('body too large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export function apply(ctx, config) {
   /** Current options, read live so settings changes take effect without a restart. */
   function currentOptions() {
@@ -201,6 +252,9 @@ export function apply(ctx, config) {
     };
     return {
       enabled: readField(config, 'enabled', true) !== false,
+      streaming: readField(config, 'streaming', true) !== false,
+      draftContinuation: readField(config, 'draftContinuation', true) !== false,
+      historyPrefix: readField(config, 'historyPrefix', true) !== false,
       candidates: Math.max(1, Math.min(3, Math.round(num('candidates', 3)))),
       timeoutMs: Math.max(1000, num('timeoutMs', 30000)),
       cooldownMs: Math.max(0, num('cooldownMs', 0)),
@@ -213,8 +267,28 @@ export function apply(ctx, config) {
       showKeyHint: readField(config, 'showKeyHint', false) === true,
     };
   }
+  /** UI-facing configuration snapshot (no internal `hint` field). */
+  function uiSnapshot() {
+    const o = currentOptions();
+    return {
+      enabled: o.enabled,
+      streaming: o.streaming,
+      draftContinuation: o.draftContinuation,
+      historyPrefix: o.historyPrefix,
+      showKeyHint: o.showKeyHint,
+      candidates: o.candidates,
+      maxChars: o.maxChars,
+      timeoutMs: o.timeoutMs,
+      cooldownMs: o.cooldownMs,
+      minTranscriptChars: o.minTranscriptChars,
+      maxOutputTokens: o.maxOutputTokens,
+      provider: o.provider,
+      model: o.model,
+      reasoningEffort: o.reasoningEffort,
+    };
+  }
   const initial = currentOptions();
-  trace(`started pid=${process.pid} enabled=${initial.enabled} candidates=${initial.candidates} timeoutMs=${initial.timeoutMs}`);
+  trace(`started pid=${process.pid} enabled=${initial.enabled} streaming=${initial.streaming} inline=${initial.draftContinuation} history=${initial.historyPrefix} candidates=${initial.candidates} timeoutMs=${initial.timeoutMs}`);
 
   const bank = new Map();
   const inFlight = new Map();
@@ -227,6 +301,13 @@ export function apply(ctx, config) {
   let writtenRev = -1;
   let writeChain = Promise.resolve();
   let eventSeen = 0;
+  /** Partial candidates while a prediction is streaming: sessionId → { candidate, turn, at }. */
+  const streamingMap = new Map();
+  /** Draft continuations: sessionId → { id, draft, text, done, controller }. */
+  const inlineMap = new Map();
+  let inlineSeq = 0;
+  /** First few state polls are logged so "did the client reach the API" is answerable. */
+  let stateHits = 0;
 
   // Restore the last published snapshot (survives reloads without new calls).
   try {
@@ -306,11 +387,16 @@ export function apply(ctx, config) {
     return chosen;
   }
 
-  /** Stream one prediction answer. Returns { text, complete }. */
-  async function complete(provider, model, promptText, sessionId, controller) {
+  /**
+   * Stream one model answer. Returns { text, complete }.
+   * opts lets the inline-continuation caller override system/maxTokens/maxRaw/timeout.
+   * onDelta(rawSoFar) is called after every text chunk when given.
+   */
+  async function complete(provider, model, promptText, sessionId, controller, opts = {}) {
     let raw = '';
     let normalStop = false;
     let deadline;
+    const { system, maxTokens, maxRaw, timeoutMs, onDelta } = opts;
     const collect = (async () => {
       try {
         const effort = await effortFor(provider, model, controller.signal);
@@ -319,8 +405,8 @@ export function apply(ctx, config) {
           provider,
           model,
           messages,
-          system: systemPrompt(currentOptions()),
-          maxTokens: currentOptions().maxOutputTokens,
+          system: system ?? systemPrompt(currentOptions()),
+          maxTokens: maxTokens ?? currentOptions().maxOutputTokens,
           sessionId,
           signal: controller.signal,
         };
@@ -330,10 +416,18 @@ export function apply(ctx, config) {
           if (controller.signal.aborted) break;
           if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
             raw += chunk.text;
-            if (raw.length >= MAX_OUTPUT_CHARS) {
-              raw = raw.slice(0, MAX_OUTPUT_CHARS);
+            const cap = maxRaw ?? MAX_OUTPUT_CHARS;
+            if (raw.length >= cap) {
+              raw = raw.slice(0, cap);
               controller.abort();
               break;
+            }
+            if (typeof onDelta === 'function') {
+              try {
+                onDelta(raw);
+              } catch {
+                // streaming preview must never break generation
+              }
             }
           } else if (chunk?.type === 'finish') {
             normalStop = chunk?.reason?.kind === 'stop';
@@ -347,7 +441,7 @@ export function apply(ctx, config) {
         if (!controller.signal.aborted) trace(`stream failed ${describeError(error)}`);
       }
     })();
-    const limitMs = currentOptions().timeoutMs;
+    const limitMs = timeoutMs ?? currentOptions().timeoutMs;
     const timer = setTimeout(() => controller.abort(), limitMs);
     const outcome = await Promise.race([
       collect.then(() => 'settled'),
@@ -428,7 +522,7 @@ export function apply(ctx, config) {
         at: entry.at,
         latencyMs: entry.latencyMs,
       })),
-      ui: { showKeyHint: currentOptions().showKeyHint },
+      ui: uiSnapshot(),
     });
     if (snapshotRev <= writtenRev) return writeChain;
     writeChain = writeChain
@@ -477,11 +571,21 @@ export function apply(ctx, config) {
     inFlight.set(sessionId, record);
     const startedAt = Date.now();
     try {
-      const result = await complete(route.provider, route.model, userPrompt(session, exchange), sessionId, controller);
+      // Streaming preview: while the model writes, expose the first line as it grows.
+      const onDelta = limits.streaming
+        ? (raw) => {
+            if (latestTurn.get(sessionId) !== turn) return;
+            const preview = partialCandidate(raw, { maxChars: limits.maxChars });
+            if (preview !== '') streamingMap.set(sessionId, { candidate: preview, turn, at: Date.now() });
+            else streamingMap.delete(sessionId);
+          }
+        : undefined;
+      const result = await complete(route.provider, route.model, userPrompt(session, exchange), sessionId, controller, { onDelta });
       if (latestTurn.get(sessionId) !== turn) {
         trace(`discard stale session=${sessionId} turn=${turn}`);
         return;
       }
+      streamingMap.delete(sessionId);
       const candidates = pickCandidates(result.text, {
         maxCandidates: limits.candidates,
         maxChars: limits.maxChars,
@@ -514,6 +618,7 @@ export function apply(ctx, config) {
       await publish();
     } finally {
       if (inFlight.get(sessionId) === record) inFlight.delete(sessionId);
+      if (streamingMap.get(sessionId)?.turn === turn) streamingMap.delete(sessionId);
     }
   }
 
@@ -561,6 +666,8 @@ export function apply(ctx, config) {
     }
     if (event.type === 'turn/start') {
       cancel(sessionId);
+      cancelInline(sessionId);
+      streamingMap.delete(sessionId);
       if (dropSession(sessionId)) {
         rev += 1;
         void publish();
@@ -571,6 +678,243 @@ export function apply(ctx, config) {
     if (event?.data?.reason?.kind !== 'completed') return;
     onTurnEnd(session, event, `event:${label}`);
   }
+
+  // ───────────────────────── HTTP API for the client ─────────────────────────
+
+  /** Recent human messages of one session, newest first (for local prefix completion). */
+  function historyFor(sessionId) {
+    const out = [];
+    try {
+      const session = ctx.sessions?.get?.(sessionId);
+      const log = session?.log;
+      if (!Array.isArray(log)) return out;
+      for (let i = log.length - 1; i >= 0 && out.length < 40; i -= 1) {
+        const e = log[i];
+        if (e?.type !== 'user/message' || !isHumanRequest(e.data)) continue;
+        const text = messageText(e.data);
+        if (text === null) continue;
+        const one = text.replace(/\s+/g, ' ').trim();
+        if (one !== '') out.push(one.slice(0, 1000));
+      }
+    } catch {
+      // no live session → no history
+    }
+    return out;
+  }
+
+  /** Everything the composer UI needs for one session, cheap to poll. */
+  function stateFor(sessionId) {
+    const ui = uiSnapshot();
+    const live = streamingMap.get(sessionId);
+    const stored = bank.get(sessionId);
+    let item = null;
+    if (live !== undefined) {
+      item = { candidates: [live.candidate], turn: live.turn, rev: 0, at: live.at, streaming: true };
+    } else if (stored !== undefined) {
+      item = {
+        candidates: stored.candidates,
+        turn: stored.turn,
+        rev: stored.rev,
+        at: stored.at,
+        latencyMs: stored.latencyMs,
+        streaming: false,
+      };
+    }
+    const inl = inlineMap.get(sessionId);
+    return {
+      ui,
+      item,
+      inline: inl !== undefined ? { id: inl.id, draft: inl.draft, text: inl.text, done: inl.done } : null,
+      history: historyFor(sessionId),
+    };
+  }
+
+  function cancelInline(sessionId) {
+    const rec = inlineMap.get(sessionId);
+    if (rec === undefined) return;
+    inlineMap.delete(sessionId);
+    try {
+      rec.controller?.abort();
+    } catch {
+      // already finished
+    }
+  }
+
+  function inlinePrompt(session, draft) {
+    const sections = [];
+    const exchange = lastExchange(session);
+    if (exchange !== null) {
+      sections.push(`The user's last request:\n${truncate(exchange.requests[exchange.requests.length - 1], 1000)}`);
+      sections.push(`The reply that just finished:\n${truncate(exchange.assistant, 1000)}`);
+    }
+    sections.push(`The draft the user is typing right now (not sent yet):\n${draft}`);
+    sections.push('Continue right after the end of the draft. Output only the continuation text.');
+    return sections.join('\n\n');
+  }
+
+  /** Finish the half-written draft after a short pause; results stream into inlineMap. */
+  async function startInline(sessionId, draft) {
+    cancelInline(sessionId);
+    const o = currentOptions();
+    if (!o.enabled || !o.draftContinuation) return;
+    if (typeof draft !== 'string' || draft.trim() === '' || draft.length > 2000) return;
+    const session = ctx.sessions?.get?.(sessionId);
+    if (session === undefined || session === null) return;
+    const route = resolveRoute(session, sessionId);
+    if (route === null) return;
+    const controller = new AbortController();
+    const rec = { id: ++inlineSeq, draft, text: '', done: false, controller };
+    inlineMap.set(sessionId, rec);
+    try {
+      const onDelta = o.streaming
+        ? (raw) => {
+            if (inlineMap.get(sessionId) !== rec) return;
+            rec.text = cleanContinuation(raw, draft);
+          }
+        : undefined;
+      const result = await complete(route.provider, route.model, inlinePrompt(session, draft), sessionId, controller, {
+        system: INLINE_SYSTEM,
+        maxTokens: 160,
+        maxRaw: 400,
+        timeoutMs: Math.min(o.timeoutMs, 12000),
+        onDelta,
+      });
+      if (inlineMap.get(sessionId) !== rec) return;
+      if (controller.signal.aborted && rec.text === '') return;
+      rec.text = cleanContinuation(result.text, draft);
+      rec.done = true;
+    } catch (error) {
+      trace(`inline failed ${describeError(error)}`);
+      if (inlineMap.get(sessionId) === rec) rec.done = true;
+    }
+  }
+
+  function sendJson(res, status, value) {
+    const body = JSON.stringify(value);
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    });
+    res.end(body);
+  }
+
+  /** Admit the request through the host's browser-session gate when available. */
+  function guard(req, res, webCtx) {
+    try {
+      const admission = webCtx.connection?.admit?.(req);
+      if (admission !== undefined) {
+        if (admission !== null && typeof admission === 'object' && 'rejection' in admission) {
+          const code = admission.rejection;
+          res.writeHead(code, { 'content-type': 'text/plain' });
+          res.end(code === 401 ? 'unauthorized' : 'forbidden');
+          return false;
+        }
+        return true;
+      }
+    } catch {
+      // fall through to the loopback check
+    }
+    const addr = req.socket?.remoteAddress ?? '';
+    if (addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1') return true;
+    res.writeHead(403, { 'content-type': 'text/plain' });
+    res.end('forbidden');
+    return false;
+  }
+
+  async function handleState(req, res) {
+    if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+    let sessionId = '';
+    try {
+      sessionId = new URL(req.url ?? '/', 'http://localhost').searchParams.get('sessionId') ?? '';
+    } catch {
+      sessionId = '';
+    }
+    if (sessionId === '') return sendJson(res, 400, { ok: false, error: 'sessionId required' });
+    stateHits += 1;
+    if (stateHits <= 3) trace(`state polled #${stateHits} session=${sessionId}`);
+    return sendJson(res, 200, stateFor(sessionId));
+  }
+
+  async function handleContinue(req, res) {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+    let body;
+    try {
+      body = JSON.parse(await readJsonBody(req));
+    } catch {
+      return sendJson(res, 400, { ok: false, error: 'invalid JSON' });
+    }
+    const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+    if (sessionId === '') return sendJson(res, 400, { ok: false, error: 'sessionId required' });
+    const draft = typeof body?.draft === 'string' ? body.draft : '';
+    const o = currentOptions();
+    if (!o.enabled || !o.draftContinuation || draft.trim() === '') {
+      cancelInline(sessionId);
+      return sendJson(res, 200, { ok: true, active: false });
+    }
+    void startInline(sessionId, draft).catch((error) => trace(`inline failed ${describeError(error)}`));
+    return sendJson(res, 200, { ok: true, active: true });
+  }
+
+  async function handleSettings(req, res) {
+    if (req.method === 'GET') return sendJson(res, 200, { ok: true, settings: uiSnapshot() });
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+    let body;
+    try {
+      body = JSON.parse(await readJsonBody(req));
+    } catch {
+      return sendJson(res, 400, { ok: false, error: 'invalid JSON' });
+    }
+    const patch = sanitizeSettingsPatch(body);
+    if (Object.keys(patch).length === 0) return sendJson(res, 400, { ok: false, error: 'no valid fields' });
+    try {
+      await ctx.settings.update(NAMESPACE, patch);
+    } catch (error) {
+      trace(`settings update failed ${describeError(error)}`);
+      return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) });
+    }
+    if (patch.enabled === false) {
+      for (const id of [...inFlight.keys()]) cancel(id);
+      streamingMap.clear();
+    }
+    if (patch.enabled === false || patch.draftContinuation === false) {
+      for (const id of [...inlineMap.keys()]) cancelInline(id);
+    }
+    trace(`settings updated: ${Object.keys(patch).map((k) => `${k}=${String(patch[k])}`).join(' ')}`);
+    return sendJson(res, 200, { ok: true, settings: uiSnapshot() });
+  }
+
+  ctx.inject(['webServer', 'connection'], (webCtx) => {
+    const webServer = webCtx.webServer ?? webCtx.get?.('webServer');
+    if (!webServer || typeof webServer.register !== 'function') {
+      trace('webServer unavailable; state API not registered');
+      return;
+    }
+    const wrap = (fn) => (req, res) => {
+      if (!guard(req, res, webCtx)) return;
+      Promise.resolve(fn(req, res)).catch((error) => {
+        trace(`route error ${describeError(error)}`);
+        try {
+          if (!res.headersSent) sendJson(res, 500, { ok: false, error: 'internal error' });
+          else res.end();
+        } catch {
+          // connection already gone
+        }
+      });
+    };
+    const routesToRegister = [
+      ['/ghost-next/state', 'state', wrap(handleState)],
+      ['/ghost-next/continue', 'continue', wrap(handleContinue)],
+      ['/ghost-next/settings', 'settings', wrap(handleSettings)],
+    ];
+    for (const [path, label, handler] of routesToRegister) {
+      try {
+        webCtx.effect(() => webServer.register({ kind: 'exact', path, handler }), `ghost-next: ${label} route`);
+        trace(`route registered ${path}`);
+      } catch (error) {
+        trace(`route ${path} failed ${describeError(error)}`);
+      }
+    }
+  });
 
   const buses = new WeakSet();
   const busOffs = [];
@@ -652,6 +996,15 @@ export function apply(ctx, config) {
     busOffs.length = 0;
     for (const record of inFlight.values()) record.controller.abort();
     inFlight.clear();
+    for (const rec of inlineMap.values()) {
+      try {
+        rec.controller.abort();
+      } catch {
+        // already done
+      }
+    }
+    inlineMap.clear();
+    streamingMap.clear();
     trace('disposed');
   });
 }

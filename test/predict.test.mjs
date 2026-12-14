@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeLine, pickCandidates, systemPrompt } from '../lib/predict.mjs';
+import { normalizeLine, pickCandidates, systemPrompt, partialCandidate, cleanContinuation, historySuffix } from '../lib/predict.mjs';
 
 test('normalizeLine strips bullets, numbering, quotes and markdown', () => {
   assert.equal(normalizeLine('- **继续修复**这个问题'), '继续修复这个问题');
@@ -64,4 +64,35 @@ test('systemPrompt carries the candidate count and length cap', () => {
   const prompt = systemPrompt({ candidates: 2, maxChars: 80 });
   assert.ok(prompt.includes('2') && prompt.includes('80'));
   assert.ok(prompt.includes('<skip>'));
+});
+
+test('partialCandidate previews only the first line and hides markers', () => {
+  assert.equal(partialCandidate('继续把剩下的'), '继续把剩下的');
+  assert.equal(partialCandidate('继续把剩下的测试补完\n先跑一遍'), '继续把剩下的测试补完');
+  assert.equal(partialCandidate(''), '');
+  assert.equal(partialCandidate('<ski'), '');
+  assert.equal(partialCandidate('<skip>'), '');
+  assert.equal(partialCandidate('1. 先跑测试'), '先跑测试');
+  assert.equal(partialCandidate('- 先跑测试'), '先跑测试');
+  assert.equal(partialCandidate('1234567890', { maxChars: 4 }), '1234');
+});
+
+test('cleanContinuation trims restated draft, newlines and <empty>', () => {
+  assert.equal(cleanContinuation('，顺便帮我跑一遍测试\n后续', '帮我把功能做完'), '，顺便帮我跑一遍测试');
+  assert.equal(cleanContinuation('帮我把功能做完，顺便跑测试', '帮我把功能做完'), '，顺便跑测试');
+  assert.equal(cleanContinuation(' world', 'Hello'), ' world');
+  assert.equal(cleanContinuation('，接着写', '帮我续写'), '，接着写');
+  assert.equal(cleanContinuation('<empty>', 'abc'), '');
+  assert.equal(cleanContinuation('   ', 'abc'), '');
+  assert.equal(cleanContinuation('abcdefghij', '', 4), 'abcd');
+});
+
+test('historySuffix matches the newest strict prefix only', () => {
+  const history = ['帮我把登录页的 bug 修好，并补测试', '帮我看看这个报错', '别的'];
+  assert.equal(historySuffix(history, '帮我'), '把登录页的 bug 修好，并补测试');
+  assert.equal(historySuffix(history, '帮我看看'), '这个报错');
+  assert.equal(historySuffix(history, '帮我看看这个报错'), null);
+  assert.equal(historySuffix(history, '不存在'), null);
+  assert.equal(historySuffix(history, ''), null);
+  assert.equal(historySuffix(null, '帮我'), null);
 });

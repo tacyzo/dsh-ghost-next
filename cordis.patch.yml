@@ -1,0 +1,5 @@
+# dsh-ghost-next: host half predicts in the background and publishes via the
+# settings row; the web client renders the ghost in the composer overlay slot.
+- insert:
+    - id: ghost-next
+      name: dsh-ghost-next

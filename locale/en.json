@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Ghost Next · next-message prediction",
+    "description": "Shows a next-message prediction in the composer's native placeholder seat: plain gray text, no glow, no gradient. After each completed turn one background call on the session model (or a chosen model) returns up to 3 candidates; Tab / Shift+Tab cycles, Enter fills the draft (press Enter again to send), Esc dismisses. Hidden while the draft is not empty or a turn is running. Each completed turn costs one extra model call and the line usually appears 5–25 seconds later; nothing is shown when nothing sensible can be said."
+  }
+}

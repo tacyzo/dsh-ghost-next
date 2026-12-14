@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Ghost Next: three lines of fading placeholder text with a caret, on a slate tile -->
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#334155"/>
+  <rect x="14" y="19" width="20" height="4" rx="2" fill="#e2e8f0"/>
+  <rect x="14" y="28" width="36" height="4" rx="2" fill="#cbd5e1" opacity=".82"/>
+  <rect x="14" y="37" width="24" height="4" rx="2" fill="#cbd5e1" opacity=".58"/>
+  <rect x="41.5" y="36" width="2.5" height="8" rx="1.25" fill="#f8fafc"/>
+</svg>

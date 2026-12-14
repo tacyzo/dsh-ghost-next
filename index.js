@@ -25,6 +25,7 @@ export const Config = z.object({
   hint: z.string().default('').volatile().description('内部传输字段，由插件写入；请勿手动编辑。'),
   enabled: z.boolean().default(true).description('总开关：关闭后每轮结束不再产生任何预测请求。').volatile(),
   streaming: z.boolean().default(true).description('流式逐字：预测生成时边生成边显示，逐步长出来；关闭则整句生成完后一次性显示。').volatile(),
+  typewriterMs: z.number().default(20).description('逐字显示的速度：每个字符之间的间隔毫秒数（0 = 不逐字，直接整句显示；数值越大越慢）。').volatile(),
   draftContinuation: z.boolean().default(true).description('草稿续写：输入框里已经写了半句话并停顿后，用模型把后面的话补出来（会额外调用一次模型）。').volatile(),
   historyPrefix: z.boolean().default(true).description('历史前缀补全：你打的内容是本会话发过的话的开头时，立刻用灰字补出剩下的部分（本地匹配，不调用模型）。').volatile(),
   candidates: z.number().default(3).description('每次最多保留的候选条数（1–3）。').volatile(),
@@ -196,6 +197,7 @@ const NUMBER_SETTINGS = {
   candidates: [1, 3],
   maxChars: [10, 500],
   timeoutMs: [1000, 180000],
+  typewriterMs: [0, 200],
   cooldownMs: [0, 600000],
   minTranscriptChars: [0, 100000],
   maxOutputTokens: [50, 8000],
@@ -253,6 +255,7 @@ export function apply(ctx, config) {
     return {
       enabled: readField(config, 'enabled', true) !== false,
       streaming: readField(config, 'streaming', true) !== false,
+      typewriterMs: Math.max(0, Math.min(200, Math.round(num('typewriterMs', 20)))),
       draftContinuation: readField(config, 'draftContinuation', true) !== false,
       historyPrefix: readField(config, 'historyPrefix', true) !== false,
       candidates: Math.max(1, Math.min(3, Math.round(num('candidates', 3)))),
@@ -273,6 +276,7 @@ export function apply(ctx, config) {
     return {
       enabled: o.enabled,
       streaming: o.streaming,
+      typewriterMs: o.typewriterMs,
       draftContinuation: o.draftContinuation,
       historyPrefix: o.historyPrefix,
       showKeyHint: o.showKeyHint,

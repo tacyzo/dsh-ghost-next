@@ -98,6 +98,9 @@ window.__ModuleLoader__.load({
       '.gn-seg{display:inline-flex;gap:6px}',
       '.gn-seg-btn{min-width:34px;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.25));background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;cursor:pointer}',
       '.gn-seg-btn[data-on="true"]{background:var(--dsw-alias-brand-primary,#4b6bfb);border-color:transparent;color:#fff}',
+      '.gn-range-wrap{display:flex;align-items:center;gap:12px;flex:0 0 auto}',
+      '.gn-range{width:150px;accent-color:var(--dsw-alias-brand-primary,#4b6bfb);cursor:pointer}',
+      '.gn-range-val{min-width:170px;text-align:right;font-size:12.5px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}',
       '.gn-foot{margin:18px 2px 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6}',
       '.gn-error{margin:0 0 12px;padding:8px 12px;border-radius:8px;color:var(--dsw-alias-state-error-primary,#c33);font-size:12.5px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c33) 10%,transparent)}',
       '.gn-loading{padding:30px 4px;color:var(--dsw-alias-label-secondary);font-size:13px}',
@@ -105,16 +108,17 @@ window.__ModuleLoader__.load({
 
     // ───────────────────────────── typewriter ─────────────────────────────
 
-    const TYPE_TICK_MS = 20;
+    const DEFAULT_TYPE_TICK_MS = 20;
 
     /**
-     * Reveal `target` progressively, one character every TYPE_TICK_MS.
+     * Reveal `target` progressively, one character every `tickMs` milliseconds.
      * The target may itself grow while the model streams; whatever was already
      * revealed is kept as long as it is still a prefix of the new target.
-     * When `enabled` is false the full text is shown immediately.
+     * When `enabled` is false or tickMs is 0 the full text is shown immediately.
      */
-    function useTypewriter(target, enabled) {
+    function useTypewriter(target, enabled, tickMs) {
       const text = typeof target === 'string' ? target : '';
+      const ms = Number.isFinite(tickMs) ? Math.max(0, Math.min(200, tickMs)) : DEFAULT_TYPE_TICK_MS;
       const [shown, setShown] = React.useState('');
       const shownRef = React.useRef('');
       const timerRef = React.useRef(null);
@@ -124,7 +128,7 @@ window.__ModuleLoader__.load({
           timerRef.current = null;
         }
         const chars = [...text];
-        if (!enabled) {
+        if (!enabled || ms <= 0) {
           shownRef.current = text;
           setShown(text);
           return undefined;
@@ -149,14 +153,14 @@ window.__ModuleLoader__.load({
           cur.push(chars[cur.length]);
           shownRef.current = cur.join('');
           setShown(cur.join(''));
-        }, TYPE_TICK_MS);
+        }, ms);
         return () => {
           if (timerRef.current !== null) {
             clearInterval(timerRef.current);
             timerRef.current = null;
           }
         };
-      }, [text, enabled]);
+      }, [text, enabled, ms]);
       return shown;
     }
 
@@ -295,8 +299,9 @@ window.__ModuleLoader__.load({
       const inlineVisible = inlineActive && suffix !== '' && dismissDraft !== draft;
       // With streaming on, the text is revealed character by character on screen
       // (smooth even when the whole answer arrives in a few hundred milliseconds).
-      const typedChosen = useTypewriter(chosen, ui.streaming === true);
-      const typedSuffix = useTypewriter(suffix, ui.streaming === true && inlineActive);
+      const typeTickMs = Number.isFinite(ui.typewriterMs) ? ui.typewriterMs : DEFAULT_TYPE_TICK_MS;
+      const typedChosen = useTypewriter(chosen, ui.streaming === true, typeTickMs);
+      const typedSuffix = useTypewriter(suffix, ui.streaming === true && inlineActive, typeTickMs);
       const typingDone = typedChosen === chosen;
 
       // Reset picked/dismiss state when the suggestion or draft context changes.
@@ -431,20 +436,31 @@ window.__ModuleLoader__.load({
           const pr = placeholder.getBoundingClientRect();
           const br = parent.getBoundingClientRect();
           if (pr.width <= 0 || pr.height <= 0) return;
+          const placeholderStyle = window.getComputedStyle(placeholder);
+          // Typography comes from the text the user actually types (the paragraph
+          // inside the editor), so placeholder prediction, typed text and inline
+          // completion share the same font metrics; only the colour differs.
+          const editor = card.querySelector('[data-composer-input]');
+          const textHost = (editor && (editor.querySelector('p') || editor.firstElementChild || editor)) || placeholder;
+          const textStyle = window.getComputedStyle(textHost);
+          for (const prop of ['fontFamily', 'fontSize', 'lineHeight', 'fontWeight', 'letterSpacing']) {
+            const value = textStyle[prop];
+            if (value) el.style[prop] = value;
+          }
+          const placeholderColor = placeholderStyle.color;
+          if (placeholderColor) el.style.color = placeholderColor;
           el.style.top = `${pr.top - br.top}px`;
           el.style.left = `${pr.left - br.left}px`;
           el.style.right = 'auto';
           el.style.width = `${pr.width}px`;
-          for (const prop of ['fontFamily', 'fontSize', 'lineHeight', 'fontWeight', 'letterSpacing', 'color']) {
-            const value = window.getComputedStyle(placeholder)[prop];
-            if (value) el.style[prop] = value;
-          }
         } catch {
           // keep static fallback
         }
       }, [placeholderVisible, chosen]);
 
-      // Inline alignment: put the suffix right after the caret in the contenteditable editor.
+      // Inline alignment: put the suffix right after the caret, using the same
+      // font metrics as the typed text and correcting the vertical offset by
+      // comparing the real glyph boxes of the last typed character and the ghost.
       const inlineRef = React.useRef(null);
       React.useLayoutEffect(() => {
         if (!inlineVisible) return;
@@ -456,34 +472,78 @@ window.__ModuleLoader__.load({
           const parent = el.offsetParent;
           if (!editor || !parent) return;
           const br = parent.getBoundingClientRect();
-          let rect = null;
+          let caretRect = null;
+          let refRect = null;
+          let styleHost = null;
           const selection = window.getSelection ? window.getSelection() : null;
           if (selection && selection.rangeCount > 0) {
             const range = selection.getRangeAt(0);
             if (range.collapsed && editor.contains(range.startContainer)) {
               const rr = range.getBoundingClientRect();
-              if (rr && (rr.left !== 0 || rr.top !== 0 || rr.height !== 0 || rr.width !== 0)) rect = rr;
+              if (rr && (rr.left !== 0 || rr.top !== 0 || rr.height !== 0 || rr.width !== 0)) {
+                caretRect = rr;
+                const node = range.startContainer;
+                const offset = range.startOffset;
+                if (node && node.nodeType === 3) {
+                  if (node.parentElement) styleHost = node.parentElement;
+                  if (offset > 0) {
+                    try {
+                      const r2 = document.createRange();
+                      r2.setStart(node, offset - 1);
+                      r2.setEnd(node, offset);
+                      const rr2 = r2.getBoundingClientRect();
+                      if (rr2 && rr2.height > 0) refRect = rr2;
+                    } catch {
+                      // no reference glyph
+                    }
+                  }
+                } else if (node && node.nodeType === 1) {
+                  styleHost = node;
+                }
+              }
             }
           }
-          if (!rect) {
+          if (!caretRect) {
             const range = document.createRange();
             range.selectNodeContents(editor);
             range.collapse(false);
             const rr = range.getBoundingClientRect();
-            if (rr && (rr.left !== 0 || rr.top !== 0 || rr.height !== 0)) rect = rr;
+            if (rr && (rr.left !== 0 || rr.top !== 0 || rr.height !== 0)) caretRect = rr;
           }
-          if (!rect) return;
-          el.style.left = `${Math.round(rect.left - br.left)}px`;
-          el.style.top = `${Math.round(rect.top - br.top)}px`;
-          const cs = window.getComputedStyle(editor);
+          if (!caretRect) return;
+          if (!styleHost || !editor.contains(styleHost)) styleHost = editor.querySelector('p') || editor;
+          const cs = window.getComputedStyle(styleHost);
           for (const prop of ['fontFamily', 'fontSize', 'lineHeight', 'fontWeight', 'letterSpacing']) {
             if (cs[prop]) el.style[prop] = cs[prop];
+          }
+          el.style.left = `${Math.round(caretRect.left - br.left)}px`;
+          let top = Math.round(caretRect.top - br.top);
+          el.style.top = `${top}px`;
+          // Measure the ghost's glyph box and align its bottom with the last typed
+          // character's glyph box. This absorbs line-height / baseline differences.
+          const span = el.querySelector('.dsh-gn-text');
+          if (span && span.firstChild) {
+            try {
+              const gr = document.createRange();
+              gr.selectNodeContents(span);
+              const gRect = gr.getBoundingClientRect();
+              if (gRect.height > 0) {
+                const ref = refRect && refRect.height > 0 ? refRect : caretRect;
+                const delta = ref.bottom - gRect.bottom;
+                if (Number.isFinite(delta) && Math.abs(delta) <= 80) {
+                  top += Math.round(delta);
+                  el.style.top = `${top}px`;
+                }
+              }
+            } catch {
+              // keep the caret-top placement
+            }
           }
           el.style.visibility = 'visible';
         } catch {
           // leave hidden if geometry cannot be measured
         }
-      }, [inlineVisible, suffix, draft]);
+      }, [inlineVisible, suffix, draft, typedSuffix]);
 
       if (!placeholderVisible && !inlineVisible) return null;
 
@@ -554,6 +614,10 @@ window.__ModuleLoader__.load({
       const [settings, setSettings] = React.useState(null);
       const [error, setError] = React.useState('');
       const [busy, setBusy] = React.useState('');
+      const speedTimer = React.useRef(null);
+      React.useEffect(() => () => {
+        if (speedTimer.current !== null) clearTimeout(speedTimer.current);
+      }, []);
 
       React.useEffect(() => {
         let alive = true;
@@ -601,6 +665,17 @@ window.__ModuleLoader__.load({
 
       const on = (key) => settings[key] === true;
       const toggle = (key) => save({ [key]: !on(key) });
+      const speedNow = Number.isFinite(settings.typewriterMs) ? Math.max(0, Math.min(200, Math.round(settings.typewriterMs))) : 20;
+      const speedLabel = speedNow === 0 ? '不逐字（立即整句）' : `${speedNow} ms/字 · 约 ${Math.max(1, Math.round(1000 / speedNow))} 字/秒`;
+      const changeSpeed = (value) => {
+        const v = Math.max(0, Math.min(200, Math.round(Number(value) || 0)));
+        setSettings((cur) => ({ ...(cur || {}), typewriterMs: v }));
+        if (speedTimer.current !== null) clearTimeout(speedTimer.current);
+        speedTimer.current = setTimeout(() => {
+          speedTimer.current = null;
+          void save({ typewriterMs: v });
+        }, 350);
+      };
       return h(
         'div',
         { className: 'gn-page' },
@@ -621,6 +696,23 @@ window.__ModuleLoader__.load({
               label: '流式逐字',
               hint: '预测生成时边生成边显示，让灰字像打字一样逐渐长出来；关闭则整句生成完后再一次性显示。',
               control: h(Switch, { checked: on('streaming'), onChange: () => toggle('streaming'), label: '流式逐字' }),
+            }),
+            h(Row, {
+              label: '逐字速度',
+              hint: '流式逐字时，每个字符出现的间隔：往左更快、往右更慢；拖到 0 就是不逐字、直接整句显示。松手后立即生效。',
+              control: h('div', { className: 'gn-range-wrap' },
+                h('input', {
+                  type: 'range',
+                  min: 0,
+                  max: 100,
+                  step: 1,
+                  value: speedNow,
+                  className: 'gn-range',
+                  'aria-label': '逐字速度',
+                  onChange: (e) => changeSpeed(e.target.value),
+                }),
+                h('span', { className: 'gn-range-val' }, speedLabel),
+              ),
             }),
             h(Row, {
               label: '显示按键提示',

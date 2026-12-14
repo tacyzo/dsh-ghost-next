@@ -211,6 +211,7 @@ test('Config exposes the documented defaults', () => {
   assert.equal(value(resolved.streaming), true);
   assert.equal(value(resolved.draftContinuation), true);
   assert.equal(value(resolved.historyPrefix), true);
+  assert.equal(value(resolved.typewriterMs), 20);
 });
 
 test('the state API exposes ui, final item and human history for one session', async () => {
@@ -222,6 +223,7 @@ test('the state API exposes ui, final item and human history for one session', a
   const r = await h.call('/ghost-next/state', 'GET', '?sessionId=s-state');
   assert.equal(r.status, 200);
   assert.equal(r.json.ui.enabled, true);
+  assert.equal(r.json.ui.typewriterMs, 20);
   assert.equal(r.json.item.sessionId, undefined);
   assert.deepEqual(r.json.item.candidates, ['继续把剩下的测试补完', '先跑一遍全量测试']);
   assert.equal(r.json.item.streaming, false);
@@ -302,4 +304,7 @@ test('sanitizeSettingsPatch keeps only known fields with ranges', () => {
     reasoningEffort: 'low',
   });
   assert.deepEqual(sanitizeSettingsPatch(null), {});
+  assert.deepEqual(sanitizeSettingsPatch({ typewriterMs: 500 }), { typewriterMs: 200 });
+  assert.deepEqual(sanitizeSettingsPatch({ typewriterMs: -5 }), { typewriterMs: 0 });
+  assert.deepEqual(sanitizeSettingsPatch({ typewriterMs: 'fast' }), {});
 });

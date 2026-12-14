@@ -225,6 +225,7 @@ test('the state API exposes ui, final item and human history for one session', a
   assert.equal(r.status, 200);
   assert.equal(r.json.ui.enabled, true);
   assert.equal(r.json.ui.typewriterMs, 20);
+  assert.equal(r.json.ui.maxChars, 48);
   assert.equal(r.json.item.sessionId, undefined);
   assert.deepEqual(r.json.item.candidates, ['继续把剩下的测试补完', '先跑一遍全量测试']);
   assert.equal(r.json.item.streaming, false);
@@ -278,6 +279,24 @@ test('draft continuation streams into inline state and is cancelled on an empty 
   assert.equal(cancel.json.active, false);
   const after = await h.call('/ghost-next/state', 'GET', '?sessionId=s-inline');
   assert.equal(after.json.inline, null);
+});
+
+test('draft continuation is capped at the same maxChars as predictions', async () => {
+  const long = '，这部分是模型给出的非常长的续写内容，需要被统一的最大字数限制截短，而不是把整段补全都塞进输入框里面去。';
+  const h = makeHarness(long);
+  const session = makeSession('s-inline-cap');
+  h.sessions.set('s-inline-cap', session);
+  assert.ok(await waitFor(() => h.routes.has('/ghost-next/continue')));
+  await h.call('/ghost-next/continue', 'POST', '', { sessionId: 's-inline-cap', draft: '帮我把这个做完' });
+  let state;
+  for (let i = 0; i < 30; i += 1) {
+    state = await h.call('/ghost-next/state', 'GET', '?sessionId=s-inline-cap');
+    if (state.json.inline && state.json.inline.done) break;
+    await sleep(30);
+  }
+  assert.ok(state.json.inline.text.length > 0);
+  assert.ok([...state.json.inline.text].length <= 48);
+  assert.ok(state.json.inline.text.endsWith('，') || state.json.inline.text.endsWith('。') || state.json.inline.text.endsWith('…'));
 });
 
 test('settings API validates and saves toggles', async () => {

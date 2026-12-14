@@ -95,7 +95,7 @@ test('cleanContinuation trims restated draft, newlines and <empty>', () => {
   assert.equal(cleanContinuation('，接着写', '帮我续写'), '，接着写');
   assert.equal(cleanContinuation('<empty>', 'abc'), '');
   assert.equal(cleanContinuation('   ', 'abc'), '');
-  assert.equal(cleanContinuation('abcdefghij', '', 4), 'abcd');
+  assert.equal(cleanContinuation('abcdefghij', '', 4), 'abc…');
 });
 
 test('historySuffix matches the newest strict prefix only', () => {

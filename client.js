@@ -49,6 +49,20 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    /** Keep one inline completion within the same budget as predictions (default 48 chars). */
+    function clipSuffix(text, maxChars) {
+      const chars = [...String(text ?? '')];
+      if (chars.length <= maxChars) return chars.join('');
+      const head = chars.slice(0, maxChars);
+      const minCut = Math.floor(maxChars * 0.5);
+      for (const marks of ['。！？!?；;', '，,、']) {
+        for (let i = head.length - 1; i >= minCut; i -= 1) {
+          if (marks.includes(head[i])) return head.slice(0, i + 1).join('').trim();
+        }
+      }
+      return chars.slice(0, Math.max(1, maxChars - 1)).join('') + '…';
+    }
+
     function inComposer(target) {
       if (target === null || target === undefined || target.isContentEditable !== true) return false;
       if (typeof target.closest === 'function' && target.closest('[data-composer-card]') !== null) return true;
@@ -288,8 +302,12 @@ window.__ModuleLoader__.load({
 
       // Inline (draft) ghosts: local history prefix first, otherwise the model's continuation.
       const inlineActive = enabled && !running && draft !== '' && plain;
+      const maxGuessChars = Number.isFinite(ui.maxChars) ? Math.max(10, Math.min(500, Math.round(ui.maxChars))) : 48;
       let historySuffixText = null;
-      if (inlineActive && ui.historyPrefix === true) historySuffixText = historySuffix(history, draft);
+      if (inlineActive && ui.historyPrefix === true) {
+        const rawSuffix = historySuffix(history, draft);
+        if (rawSuffix !== null) historySuffixText = clipSuffix(rawSuffix, maxGuessChars);
+      }
       let llmText = '';
       if (inlineActive && ui.draftContinuation === true && inline !== null && inline.draft === draft && typeof inline.text === 'string') {
         llmText = inline.text;
@@ -531,10 +549,11 @@ window.__ModuleLoader__.load({
               const gr = document.createRange();
               gr.selectNodeContents(span);
               const gRect = gr.getBoundingClientRect();
-              if (gRect.height > 0) {
+              // Only correct against a single-line glyph box; a wrapped block would move the whole ghost a line up.
+              if (gRect.height > 0 && gRect.height <= (caretRect.height || 30) * 1.8) {
                 const ref = refRect && refRect.height > 0 ? refRect : caretRect;
                 const delta = ref.bottom - gRect.bottom;
-                if (Number.isFinite(delta) && Math.abs(delta) <= 80) {
+                if (Number.isFinite(delta) && Math.abs(delta) <= 24) {
                   top += Math.round(delta);
                   el.style.top = `${top}px`;
                 }
@@ -561,7 +580,7 @@ window.__ModuleLoader__.load({
             'aria-hidden': true,
           },
           h('style', { key: 'style', dangerouslySetInnerHTML: { __html: GHOST_CSS } }),
-          h('span', { key: 'text', className: 'dsh-gn-text', style: { display: 'inline', overflow: 'visible', maxHeight: 'none' } }, typedSuffix),
+          h('span', { key: 'text', className: 'dsh-gn-text', style: { display: 'inline', overflow: 'visible', maxHeight: 'none', whiteSpace: 'pre' } }, typedSuffix),
         );
       }
 

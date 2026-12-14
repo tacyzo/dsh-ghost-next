@@ -23,17 +23,17 @@ export const inject = ['llm', 'sessions', 'settings'];
 
 export const Config = z.object({
   hint: z.string().default('').volatile().description('内部传输字段，由插件写入；请勿手动编辑。'),
-  enabled: z.boolean().default(true).description('总开关：关闭后每轮结束不再产生任何预测请求。'),
-  candidates: z.number().default(3).description('每次最多保留的候选条数（1–3）。'),
-  timeoutMs: z.number().default(30000).description('单次预测请求的超时（毫秒）。'),
-  cooldownMs: z.number().default(0).description('同一会话两次预测之间的最小间隔（毫秒）。'),
-  minTranscriptChars: z.number().default(40).description('对话内容少于这么多字符时不预测。'),
-  maxChars: z.number().default(160).description('每条候选的最大字符数，超长的行会被丢弃。'),
-  maxOutputTokens: z.number().default(900).description('预测调用的输出令牌上限。'),
-  provider: z.string().default('').description('可选：指定预测使用的 provider；与 model 同时填写才生效。留空则沿用当前会话的模型。'),
-  model: z.string().default('').description('可选：指定预测使用的模型；与 provider 同时填写才生效。'),
-  reasoningEffort: z.string().default('auto').description('思考档：auto=自动选最省的档；default=适配器默认；也可以直接填 low/medium/high 等。'),
-  showKeyHint: z.boolean().default(false).description('是否在灰字末尾显示 Tab / ↵ 键位提示；默认关闭，保持和原生占位符一样的纯灰字。'),
+  enabled: z.boolean().default(true).description('总开关：关闭后每轮结束不再产生任何预测请求。').volatile(),
+  candidates: z.number().default(3).description('每次最多保留的候选条数（1–3）。').volatile(),
+  timeoutMs: z.number().default(30000).description('单次预测请求的超时（毫秒）。').volatile(),
+  cooldownMs: z.number().default(0).description('同一会话两次预测之间的最小间隔（毫秒）。').volatile(),
+  minTranscriptChars: z.number().default(40).description('对话内容少于这么多字符时不预测。').volatile(),
+  maxChars: z.number().default(160).description('每条候选的最大字符数，超长的行会被丢弃。').volatile(),
+  maxOutputTokens: z.number().default(900).description('预测调用的输出令牌上限。').volatile(),
+  provider: z.string().default('').description('可选：指定预测使用的 provider；与 model 同时填写才生效。留空则沿用当前会话的模型。').volatile(),
+  model: z.string().default('').description('可选：指定预测使用的模型；与 provider 同时填写才生效。').volatile(),
+  reasoningEffort: z.string().default('auto').description('思考档：auto=自动选最省的档；default=适配器默认；也可以直接填 low/medium/high 等。').volatile(),
+  showKeyHint: z.boolean().default(false).description('是否在灰字末尾显示 Tab / ↵ 键位提示；默认关闭，保持和原生占位符一样的纯灰字。').volatile(),
 });
 
 const NAMESPACE = 'ghost-next';
@@ -166,22 +166,55 @@ function describeError(error) {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
 
-export function apply(ctx, config) {
-  const options = {
-    enabled: config?.enabled !== false,
-    candidates: Math.max(1, Math.min(3, Number.isFinite(config?.candidates) ? Math.round(config.candidates) : 3)),
-    timeoutMs: Number.isFinite(config?.timeoutMs) ? Math.max(1000, config.timeoutMs) : 30000,
-    cooldownMs: Number.isFinite(config?.cooldownMs) ? Math.max(0, config.cooldownMs) : 0,
-    minTranscriptChars: Number.isFinite(config?.minTranscriptChars) ? Math.max(0, config.minTranscriptChars) : 40,
-    maxChars: Number.isFinite(config?.maxChars) ? Math.max(10, config.maxChars) : 160,
-    maxOutputTokens: Number.isFinite(config?.maxOutputTokens) ? Math.max(50, config.maxOutputTokens) : 900,
-    provider: typeof config?.provider === 'string' ? config.provider.trim() : '',
-    model: typeof config?.model === 'string' ? config.model.trim() : '',
-    reasoningEffort: typeof config?.reasoningEffort === 'string' ? config.reasoningEffort.trim() || 'auto' : 'auto',
-    showKeyHint: config?.showKeyHint === true,
-  };
+/**
+ * Read one config field. Volatile fields in Cordis are live references read
+ * with `.get()`; a plain test object is accepted too.
+ */
+function readField(config, key, fallback) {
+  let raw;
+  try {
+    raw = config?.[key];
+  } catch {
+    return fallback;
+  }
+  if (raw !== null && typeof raw === 'object' && typeof raw.get === 'function') {
+    try {
+      const value = raw.get();
+      return value === undefined ? fallback : value;
+    } catch {
+      return fallback;
+    }
+  }
+  return raw === undefined ? fallback : raw;
+}
 
-  trace(`started pid=${process.pid} enabled=${options.enabled} candidates=${options.candidates} timeoutMs=${options.timeoutMs}`);
+export function apply(ctx, config) {
+  /** Current options, read live so settings changes take effect without a restart. */
+  function currentOptions() {
+    const num = (key, fallback) => {
+      const value = Number(readField(config, key, fallback));
+      return Number.isFinite(value) ? value : fallback;
+    };
+    const text = (key, fallback) => {
+      const value = readField(config, key, fallback);
+      return typeof value === 'string' && value.trim() !== '' ? value.trim() : fallback;
+    };
+    return {
+      enabled: readField(config, 'enabled', true) !== false,
+      candidates: Math.max(1, Math.min(3, Math.round(num('candidates', 3)))),
+      timeoutMs: Math.max(1000, num('timeoutMs', 30000)),
+      cooldownMs: Math.max(0, num('cooldownMs', 0)),
+      minTranscriptChars: Math.max(0, num('minTranscriptChars', 40)),
+      maxChars: Math.max(10, num('maxChars', 160)),
+      maxOutputTokens: Math.max(50, num('maxOutputTokens', 900)),
+      provider: text('provider', ''),
+      model: text('model', ''),
+      reasoningEffort: text('reasoningEffort', 'auto'),
+      showKeyHint: readField(config, 'showKeyHint', false) === true,
+    };
+  }
+  const initial = currentOptions();
+  trace(`started pid=${process.pid} enabled=${initial.enabled} candidates=${initial.candidates} timeoutMs=${initial.timeoutMs}`);
 
   const bank = new Map();
   const inFlight = new Map();
@@ -233,7 +266,8 @@ export function apply(ctx, config) {
   }
 
   function resolveRoute(session, sessionId) {
-    if (options.provider !== '' && options.model !== '') return { provider: options.provider, model: options.model };
+    const configured = currentOptions();
+    if (configured.provider !== '' && configured.model !== '') return { provider: configured.provider, model: configured.model };
     const header = safe(() => session.requestHeader?.()?.config);
     if (isText(header?.provider) && isText(header?.model)) return { provider: header.provider, model: header.model };
     const remembered = routes.get(sessionId);
@@ -245,7 +279,7 @@ export function apply(ctx, config) {
   }
 
   async function effortFor(provider, model, signal) {
-    const policy = options.reasoningEffort;
+    const policy = currentOptions().reasoningEffort;
     if (policy === 'default' || policy === '') return undefined;
     if (policy !== 'auto') {
       // Only pass an effort the model advertises, so it cannot be rejected up front.
@@ -285,8 +319,8 @@ export function apply(ctx, config) {
           provider,
           model,
           messages,
-          system: systemPrompt(options),
-          maxTokens: options.maxOutputTokens,
+          system: systemPrompt(currentOptions()),
+          maxTokens: currentOptions().maxOutputTokens,
           sessionId,
           signal: controller.signal,
         };
@@ -313,16 +347,17 @@ export function apply(ctx, config) {
         if (!controller.signal.aborted) trace(`stream failed ${describeError(error)}`);
       }
     })();
-    const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+    const limitMs = currentOptions().timeoutMs;
+    const timer = setTimeout(() => controller.abort(), limitMs);
     const outcome = await Promise.race([
       collect.then(() => 'settled'),
       new Promise((resolve) => {
-        deadline = setTimeout(() => resolve('timeout'), options.timeoutMs);
+        deadline = setTimeout(() => resolve('timeout'), limitMs);
       }),
     ]);
     if (outcome === 'timeout') {
       controller.abort();
-      trace(`timeout after ${options.timeoutMs}ms session=${sessionId} kept=${raw.length}`);
+      trace(`timeout after ${limitMs}ms session=${sessionId} kept=${raw.length}`);
     }
     clearTimeout(timer);
     clearTimeout(deadline);
@@ -393,7 +428,7 @@ export function apply(ctx, config) {
         at: entry.at,
         latencyMs: entry.latencyMs,
       })),
-      ui: { showKeyHint: options.showKeyHint },
+      ui: { showKeyHint: currentOptions().showKeyHint },
     });
     if (snapshotRev <= writtenRev) return writeChain;
     writeChain = writeChain
@@ -427,7 +462,8 @@ export function apply(ctx, config) {
       return;
     }
     const chars = exchange.requests.join('').length + exchange.assistant.length;
-    if (chars < options.minTranscriptChars) {
+    const limits = currentOptions();
+    if (chars < limits.minTranscriptChars) {
       trace(`skip session=${sessionId} turn=${turn} reason=too-short chars=${chars}`);
       return;
     }
@@ -447,8 +483,8 @@ export function apply(ctx, config) {
         return;
       }
       const candidates = pickCandidates(result.text, {
-        maxCandidates: options.candidates,
-        maxChars: options.maxChars,
+        maxCandidates: limits.candidates,
+        maxChars: limits.maxChars,
         avoid: lastCand.get(sessionId) ?? [],
         assistant: exchange.assistant,
       });
@@ -492,7 +528,8 @@ export function apply(ctx, config) {
       return;
     }
     latestTurn.set(sessionId, turn);
-    if (!options.enabled) {
+    const settingsNow = currentOptions();
+    if (!settingsNow.enabled) {
       trace(`skip disabled session=${sessionId}`);
       return;
     }
@@ -501,7 +538,7 @@ export function apply(ctx, config) {
       return;
     }
     const last = lastAskAt.get(sessionId) ?? 0;
-    if (options.cooldownMs > 0 && Date.now() - last < options.cooldownMs) {
+    if (settingsNow.cooldownMs > 0 && Date.now() - last < settingsNow.cooldownMs) {
       trace(`skip cooldown session=${sessionId}`);
       return;
     }

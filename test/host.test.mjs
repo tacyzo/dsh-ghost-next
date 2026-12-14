@@ -134,8 +134,9 @@ test('a skip verdict leaves the previous suggestion alone', async () => {
 
 test('Config exposes the documented defaults', () => {
   const resolved = Config({});
-  assert.equal(resolved.timeoutMs, 30000);
-  assert.equal(resolved.candidates, 3);
-  assert.equal(resolved.showKeyHint, false);
-  assert.equal(resolved.enabled, true);
+  const value = (x) => (x && typeof x === 'object' && typeof x.get === 'function' ? x.get() : x);
+  assert.equal(value(resolved.timeoutMs), 30000);
+  assert.equal(value(resolved.candidates), 3);
+  assert.equal(value(resolved.showKeyHint), false);
+  assert.equal(value(resolved.enabled), true);
 });

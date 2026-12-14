@@ -103,6 +103,63 @@ window.__ModuleLoader__.load({
       '.gn-loading{padding:30px 4px;color:var(--dsw-alias-label-secondary);font-size:13px}',
     ].join('');
 
+    // ───────────────────────────── typewriter ─────────────────────────────
+
+    const TYPE_TICK_MS = 20;
+
+    /**
+     * Reveal `target` progressively, one character every TYPE_TICK_MS.
+     * The target may itself grow while the model streams; whatever was already
+     * revealed is kept as long as it is still a prefix of the new target.
+     * When `enabled` is false the full text is shown immediately.
+     */
+    function useTypewriter(target, enabled) {
+      const text = typeof target === 'string' ? target : '';
+      const [shown, setShown] = React.useState('');
+      const shownRef = React.useRef('');
+      const timerRef = React.useRef(null);
+      React.useEffect(() => {
+        if (timerRef.current !== null) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        const chars = [...text];
+        if (!enabled) {
+          shownRef.current = text;
+          setShown(text);
+          return undefined;
+        }
+        let current = [...shownRef.current];
+        const stillPrefix = current.length <= chars.length && current.every((ch, i) => ch === chars[i]);
+        if (!stillPrefix) {
+          current = [];
+          shownRef.current = '';
+          setShown('');
+        }
+        if (current.length >= chars.length) return undefined;
+        timerRef.current = setInterval(() => {
+          const cur = [...shownRef.current];
+          if (cur.length >= chars.length) {
+            if (timerRef.current !== null) {
+              clearInterval(timerRef.current);
+              timerRef.current = null;
+            }
+            return;
+          }
+          cur.push(chars[cur.length]);
+          shownRef.current = cur.join('');
+          setShown(cur.join(''));
+        }, TYPE_TICK_MS);
+        return () => {
+          if (timerRef.current !== null) {
+            clearInterval(timerRef.current);
+            timerRef.current = null;
+          }
+        };
+      }, [text, enabled]);
+      return shown;
+    }
+
     // ───────────────────────────── ghost component ─────────────────────────────
 
     function GhostNext(props) {
@@ -236,6 +293,11 @@ window.__ModuleLoader__.load({
       }
       const [dismissDraft, setDismissDraft] = React.useState('');
       const inlineVisible = inlineActive && suffix !== '' && dismissDraft !== draft;
+      // With streaming on, the text is revealed character by character on screen
+      // (smooth even when the whole answer arrives in a few hundred milliseconds).
+      const typedChosen = useTypewriter(chosen, ui.streaming === true);
+      const typedSuffix = useTypewriter(suffix, ui.streaming === true && inlineActive);
+      const typingDone = typedChosen === chosen;
 
       // Reset picked/dismiss state when the suggestion or draft context changes.
       React.useEffect(() => {
@@ -435,15 +497,15 @@ window.__ModuleLoader__.load({
             'aria-hidden': true,
           },
           h('style', { key: 'style', dangerouslySetInnerHTML: { __html: GHOST_CSS } }),
-          h('span', { key: 'text', className: 'dsh-gn-text', style: { display: 'inline', overflow: 'visible', maxHeight: 'none' } }, suffix),
+          h('span', { key: 'text', className: 'dsh-gn-text', style: { display: 'inline', overflow: 'visible', maxHeight: 'none' } }, typedSuffix),
         );
       }
 
       const children = [
         h('style', { key: 'style', dangerouslySetInnerHTML: { __html: GHOST_CSS } }),
-        h('span', { key: 'text', className: 'dsh-gn-text' }, chosen),
+        h('span', { key: 'text', className: 'dsh-gn-text' }, typedChosen),
       ];
-      if (ui.showKeyHint === true && !streamingNow) {
+      if (ui.showKeyHint === true && !streamingNow && typingDone) {
         if (count > 1) children.push(h('span', { key: 'tab', className: 'dsh-gn-key' }, `Tab ${index + 1}/${count}`));
         children.push(h('span', { key: 'enter', className: 'dsh-gn-key' }, '↵'));
       }

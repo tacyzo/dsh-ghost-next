@@ -832,7 +832,12 @@ export function apply(ctx, config) {
     if (sessionId === '') return sendJson(res, 400, { ok: false, error: 'sessionId required' });
     stateHits += 1;
     if (stateHits <= 3) trace(`state polled #${stateHits} session=${sessionId}`);
-    return sendJson(res, 200, stateFor(sessionId));
+    const snapshot = stateFor(sessionId);
+    if (snapshot.item !== null && snapshot.item.streaming === true) {
+      const preview = String(snapshot.item.candidates[0] ?? '');
+      trace(`stream poll chars=${[...preview].length} text=${JSON.stringify(preview.slice(0, 80))}`);
+    }
+    return sendJson(res, 200, snapshot);
   }
 
   async function handleContinue(req, res) {

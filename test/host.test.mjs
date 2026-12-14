@@ -212,6 +212,7 @@ test('Config exposes the documented defaults', () => {
   assert.equal(value(resolved.draftContinuation), true);
   assert.equal(value(resolved.historyPrefix), true);
   assert.equal(value(resolved.typewriterMs), 20);
+  assert.equal(value(resolved.maxChars), 48);
 });
 
 test('the state API exposes ui, final item and human history for one session', async () => {

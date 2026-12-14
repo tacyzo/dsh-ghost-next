@@ -26,18 +26,29 @@ test('pickCandidates returns nothing on a skip verdict', () => {
   assert.deepEqual(pickCandidates('  <skip>  ', {}), []);
 });
 
-test('pickCandidates drops noise lines and over-long lines', () => {
+test('pickCandidates drops noise lines', () => {
   const raw = [
     '以下是三条候选：',
     '1. 帮我把这段改成 TypeScript',
-    '2. ' + '很长'.repeat(100),
-    '3. 再跑一次测试',
+    '再跑一次测试',
     '```',
   ].join('\n');
   assert.deepEqual(pickCandidates(raw, { maxCandidates: 3, maxChars: 160 }), [
     '帮我把这段改成 TypeScript',
     '再跑一次测试',
   ]);
+});
+
+test('pickCandidates clips over-long lines instead of dropping them', () => {
+  const long = '这是一条很长的预测候选，里面有很多细节，还有很多补充说明一直写下去不停下来，直到超过限制';
+  const capped = pickCandidates(long, { maxCandidates: 3, maxChars: 20 });
+  assert.equal(capped.length, 1);
+  assert.ok([...capped[0]].length <= 20);
+  assert.ok(capped[0].endsWith('，') || capped[0].endsWith('…'));
+  const plain = pickCandidates('一二三四五六七八九十十一十二十三', { maxCandidates: 3, maxChars: 10 });
+  assert.equal(plain[0], '一二三四五六七八九…');
+  const defaultCap = pickCandidates('很长'.repeat(100), { maxCandidates: 3 });
+  assert.equal([...defaultCap[0]].length, 48);
 });
 
 test('pickCandidates dedupes punctuation and avoids the previous set', () => {

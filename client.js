@@ -80,29 +80,33 @@ window.__ModuleLoader__.load({
     ].join('');
 
     const PAGE_CSS = [
-      '.gn-page{max-width:760px;margin:0 auto;padding:28px 24px 48px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-sans,inherit);font-size:14px;line-height:1.55}',
-      '.gn-title{margin:0 0 4px;font-size:20px;font-weight:600;letter-spacing:-.01em}',
-      '.gn-sub{margin:0 0 22px;color:var(--dsw-alias-label-secondary);font-size:13.5px}',
-      '.gn-group{margin:0 0 20px}',
-      '.gn-group-title{margin:0 0 8px 2px;font-size:13px;font-weight:600;color:var(--dsw-alias-label-secondary)}',
-      '.gn-card{border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:14px;background:var(--dsw-alias-bg-layer-1,transparent);overflow:hidden}',
-      '.gn-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 16px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18))}',
+      '.gn-page{max-width:720px;margin:0 auto;padding:24px 20px 44px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,var(--dsw-sans,inherit));font-size:13px;line-height:1.5}',
+      '.gn-title{margin:0 0 2px;font-size:18px;font-weight:650;letter-spacing:-.01em;line-height:1.3}',
+      '.gn-sub{margin:0 0 20px;color:var(--dsw-alias-label-secondary);font-size:12px}',
+      '.gn-group{margin:0 0 16px}',
+      '.gn-group-title{margin:0 0 6px 2px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary)}',
+      '.gn-card{border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:12px;background:var(--dsw-alias-bg-layer-1,transparent);overflow:hidden}',
+      '.gn-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 14px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16))}',
       '.gn-row:last-child{border-bottom:none}',
-      '.gn-row-text{min-width:0}',
-      '.gn-row-label{font-size:14px;font-weight:500;line-height:1.4;margin:0}',
-      '.gn-row-hint{margin:5px 0 0;font-size:12.5px;line-height:1.55;color:var(--dsw-alias-label-secondary)}',
-      '.gn-switch{flex:none;position:relative;width:40px;height:24px;border-radius:999px;border:none;padding:0;cursor:pointer;background:var(--dsw-alias-border-l2,rgba(127,127,127,.45));transition:background .15s ease;outline-offset:2px}',
-      '.gn-switch[data-on="true"]{background:var(--dsw-alias-brand-primary,#4b6bfb)}',
-      '.gn-knob{position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s ease}',
+      '.gn-row-text{min-width:0;flex:1 1 auto}',
+      '.gn-row-label{font-size:13.5px;font-weight:600;line-height:1.4;margin:0}',
+      '.gn-row-hint{margin:3px 0 0;font-size:11.5px;line-height:1.5;color:var(--dsw-alias-label-secondary)}',
+      '.gn-row-stack{display:block;padding:11px 14px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16))}',
+      '.gn-row-stack:last-child{border-bottom:none}',
+      '.gn-stack-line{display:flex;align-items:center;justify-content:space-between;gap:14px}',
+      '.gn-stack-control{display:flex;align-items:center;gap:10px;flex:0 0 auto}',
+      '.gn-switch{flex:none;position:relative;width:38px;height:22px;border-radius:999px;border:none;padding:0;cursor:pointer;background:var(--dsw-alias-border-l2,rgba(127,127,127,.4));transition:background .16s ease;outline-offset:2px}',
+      '.gn-switch[data-on="true"]{background:var(--dsw-alias-label-primary,#141414)}',
+      '.gn-knob{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--dsw-alias-bg-base,#fff);box-shadow:0 1px 2px rgba(0,0,0,.22);transition:transform .16s ease}',
       '.gn-switch[data-on="true"] .gn-knob{transform:translateX(16px)}',
-      '.gn-seg{display:inline-flex;gap:6px}',
-      '.gn-seg-btn{min-width:34px;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.25));background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;cursor:pointer}',
-      '.gn-seg-btn[data-on="true"]{background:var(--dsw-alias-brand-primary,#4b6bfb);border-color:transparent;color:#fff}',
-      '.gn-range-wrap{display:flex;align-items:center;gap:12px;flex:0 0 auto}',
-      '.gn-range{width:150px;accent-color:var(--dsw-alias-brand-primary,#4b6bfb);cursor:pointer}',
-      '.gn-range-val{min-width:170px;text-align:right;font-size:12.5px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}',
-      '.gn-foot{margin:18px 2px 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6}',
-      '.gn-error{margin:0 0 12px;padding:8px 12px;border-radius:8px;color:var(--dsw-alias-state-error-primary,#c33);font-size:12.5px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c33) 10%,transparent)}',
+      '.gn-seg{display:inline-flex;gap:4px}',
+      '.gn-seg-btn{min-width:30px;height:26px;padding:0 9px;border-radius:7px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.25));background:transparent;color:var(--dsw-alias-label-primary);font-size:12.5px;cursor:pointer}',
+      '.gn-seg-btn[data-on="true"]{background:var(--dsw-alias-label-primary,#141414);border-color:transparent;color:var(--dsw-alias-bg-base,#fff)}',
+      '.gn-range{width:150px;accent-color:var(--dsw-alias-label-primary,#141414);cursor:pointer;margin:0}',
+      '.gn-range-val{min-width:74px;text-align:right;font-size:11.5px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}',
+      '.gn-foot{margin:0 2px 6px;color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:1.65}',
+      '.gn-foot + .gn-foot{margin-top:0}',
+      '.gn-error{margin:0 0 12px;padding:8px 12px;border-radius:8px;color:var(--dsw-alias-state-error-primary,#c33);font-size:12px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c33) 10%,transparent)}',
       '.gn-loading{padding:30px 4px;color:var(--dsw-alias-label-secondary);font-size:13px}',
     ].join('');
 
@@ -610,6 +614,16 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function StackRow({ label, hint, control }) {
+      return h('div', { className: 'gn-row-stack' },
+        h('div', { className: 'gn-stack-line' },
+          h('p', { className: 'gn-row-label' }, label),
+          h('div', { className: 'gn-stack-control' }, control),
+        ),
+        h('p', { className: 'gn-row-hint' }, hint),
+      );
+    }
+
     function SettingsPage() {
       const [settings, setSettings] = React.useState(null);
       const [error, setError] = React.useState('');
@@ -666,7 +680,6 @@ window.__ModuleLoader__.load({
       const on = (key) => settings[key] === true;
       const toggle = (key) => save({ [key]: !on(key) });
       const speedNow = Number.isFinite(settings.typewriterMs) ? Math.max(0, Math.min(200, Math.round(settings.typewriterMs))) : 20;
-      const speedLabel = speedNow === 0 ? '不逐字（立即整句）' : `${speedNow} ms/字 · 约 ${Math.max(1, Math.round(1000 / speedNow))} 字/秒`;
       const changeSpeed = (value) => {
         const v = Math.max(0, Math.min(200, Math.round(Number(value) || 0)));
         setSettings((cur) => ({ ...(cur || {}), typewriterMs: v }));
@@ -680,8 +693,8 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'gn-page' },
         h('style', { dangerouslySetInnerHTML: { __html: PAGE_CSS } }),
-        h('h1', { className: 'gn-title' }, '下一句预测 · Ghost Next'),
-        h('p', { className: 'gn-sub' }, '在聊天输入框里预测你接下来最可能发送的话。所有开关切换后立即生效，无需重启。'),
+        h('h1', { className: 'gn-title' }, '下一句预测'),
+        h('p', { className: 'gn-sub' }, 'Ghost Next · 在输入框里预测你的下一句话，所有开关即时生效'),
         error ? h('div', { className: 'gn-error' }, error) : null,
 
         h('div', { className: 'gn-group' },
@@ -689,19 +702,20 @@ window.__ModuleLoader__.load({
           h('div', { className: 'gn-card' },
             h(Row, {
               label: '预测启用',
-              hint: '每轮回答正常结束后，在输入框的原生占位符位置显示下一句预测。关闭后完全不调用预测模型。',
+              hint: '每轮回答后预测下一句；关闭即不再请求模型。',
               control: h(Switch, { checked: on('enabled'), onChange: () => toggle('enabled'), label: '预测启用' }),
             }),
             h(Row, {
               label: '流式逐字',
-              hint: '预测生成时边生成边显示，让灰字像打字一样逐渐长出来；关闭则整句生成完后再一次性显示。',
+              hint: '灰字逐字浮现；关闭则整句一次显示。',
               control: h(Switch, { checked: on('streaming'), onChange: () => toggle('streaming'), label: '流式逐字' }),
             }),
-            h(Row, {
+            h(StackRow, {
               label: '逐字速度',
-              hint: '流式逐字时，每个字符出现的间隔：往左更快、往右更慢；拖到 0 就是不逐字、直接整句显示。松手后立即生效。',
-              control: h('div', { className: 'gn-range-wrap' },
+              hint: '每个字的间隔，越大越慢；0 = 直接整句显示。松手后生效。',
+              control: [
                 h('input', {
+                  key: 'range',
                   type: 'range',
                   min: 0,
                   max: 100,
@@ -711,17 +725,17 @@ window.__ModuleLoader__.load({
                   'aria-label': '逐字速度',
                   onChange: (e) => changeSpeed(e.target.value),
                 }),
-                h('span', { className: 'gn-range-val' }, speedLabel),
-              ),
+                h('span', { key: 'val', className: 'gn-range-val' }, speedNow === 0 ? '立即整句' : `${speedNow} ms/字`),
+              ],
             }),
             h(Row, {
               label: '显示按键提示',
-              hint: '在灰字末尾显示 Tab / ↵ 键位提示。默认关闭，保持与原生占位符一样的纯灰字。',
+              hint: '灰字末尾显示 Tab / ↵ 键帽。',
               control: h(Switch, { checked: on('showKeyHint'), onChange: () => toggle('showKeyHint'), label: '显示按键提示' }),
             }),
             h(Row, {
               label: '候选条数',
-              hint: '一次预测保留几条候选；有多条时用 Tab / Shift+Tab 切换。',
+              hint: '每条预测最多 48 字；多条时用 Tab / Shift+Tab 切换。',
               control: h('div', { className: 'gn-seg' },
                 ...[1, 2, 3].map((n) =>
                   h('button', {
@@ -742,22 +756,19 @@ window.__ModuleLoader__.load({
           h('div', { className: 'gn-card' },
             h(Row, {
               label: '草稿续写',
-              hint: '输入框里已经写了半句话并停顿约 0.5 秒后，用模型把后面的话补出来，按 Tab 接受。会额外调用一次模型。',
+              hint: '停顿约 0.5 秒后补全半句话，Tab 接受；会额外调用一次模型。',
               control: h(Switch, { checked: on('draftContinuation'), onChange: () => toggle('draftContinuation'), label: '草稿续写' }),
             }),
             h(Row, {
               label: '历史前缀补全',
-              hint: '你打的内容正好是本会话发过的话的开头时，立刻用灰字补出剩下的部分。本地匹配，零延迟、不调用模型。',
+              hint: '命中本会话发过的内容时即时补全，不调用模型。',
               control: h(Switch, { checked: on('historyPrefix'), onChange: () => toggle('historyPrefix'), label: '历史前缀补全' }),
             }),
           ),
         ),
 
-        h('p', { className: 'gn-foot' },
-          '键位：草稿为空时，Tab / Shift+Tab 切换候选，Enter 把当前候选填入草稿（再按一次 Enter 才发送），Esc 忽略；',
-          '草稿续写或历史补全出现时，按 Tab 把灰字接进草稿。',
-        ),
-        h('p', { className: 'gn-foot' }, busy ? '正在保存…' : '更多参数（超时、候选长度、单独的 provider / model 等）可在 cordis.patch.yml 的 ghost-next 配置行中调整。'),
+        h('p', { className: 'gn-foot' }, '空输入框：Tab / Shift+Tab 切候选 · Enter 填入草稿（再按 Enter 发送）· Esc 忽略；灰字续写时 Tab 接受。'),
+        h('p', { className: 'gn-foot' }, busy ? '正在保存…' : '更多参数（超时、候选字数上限等）可在 cordis.patch.yml 的 ghost-next 行中调整。'),
       );
     }
 

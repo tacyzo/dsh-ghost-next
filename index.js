@@ -469,7 +469,23 @@ export function apply(ctx, config) {
   function anchors(session) {
     const lines = [];
     try {
-      const projections = ctx.sessionProjections ?? ctx.get?.('sessionProjections');
+      // DSH 0.4 / Cordis 4.3 throws when an un-injected service is read as a
+      // context property (ctx.sessionProjections). ctx.get() reads the service
+      // store directly, so prefer it and keep the direct read as a guarded
+      // fallback for older hosts.
+      let projections;
+      try {
+        projections = ctx.get?.('sessionProjections');
+      } catch {
+        projections = undefined;
+      }
+      if (projections === undefined) {
+        try {
+          projections = ctx.sessionProjections;
+        } catch {
+          projections = undefined;
+        }
+      }
       if (projections === undefined || typeof projections.stateOf !== 'function') return lines;
       const goal = projections.stateOf(session, 'goal')?.current?.goal;
       if (goal && typeof goal.objective === 'string' && goal.objective.trim() !== '') {
@@ -953,7 +969,19 @@ export function apply(ctx, config) {
     for (const holder of [ctx, getRoot(ctx)]) {
       if (holder === undefined) continue;
       try {
-        const store = holder?.sessions ?? holder?.get?.('sessions');
+        let store;
+        try {
+          store = holder?.get?.('sessions');
+        } catch {
+          store = undefined;
+        }
+        if (store === undefined) {
+          try {
+            store = holder?.sessions;
+          } catch {
+            store = undefined;
+          }
+        }
         const list = store?.list?.();
         if (Array.isArray(list)) for (const session of list) if (session?.id) out.set(session.id, session);
       } catch {
@@ -996,7 +1024,7 @@ export function apply(ctx, config) {
   }, 8000);
   watchdog.unref?.();
 
-  ctx.on('dispose', () => {
+  function cleanup() {
     clearTimeout(watchdog);
     clearInterval(poll);
     for (const off of busOffs) {
@@ -1019,5 +1047,17 @@ export function apply(ctx, config) {
     inlineMap.clear();
     streamingMap.clear();
     trace('disposed');
-  });
+  }
+  // Cordis 4.x (DSH 0.3 and 0.4) disposes plugin effects; older hosts emitted a
+  // plain 'dispose' event on the context. Prefer ctx.effect so timers and
+  // manually attached session-store listeners are released on unload/HMR.
+  if (typeof ctx.effect === 'function') {
+    try {
+      ctx.effect(() => cleanup, 'ghost-next: lifecycle');
+    } catch {
+      ctx.on?.('dispose', cleanup);
+    }
+  } else {
+    ctx.on?.('dispose', cleanup);
+  }
 }

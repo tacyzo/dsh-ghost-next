@@ -31,6 +31,34 @@ window.__ModuleLoader__.load({
       return undefined;
     }
 
+    /**
+     * Resolve the host's remote settings namespace without hard-depending on a
+     * version-specific Cordis service key. DSH 0.3 registered it as
+     * `remote.settings`; DSH 0.4 moved associated keys to `remote:settings`.
+     * ctx.get() accepts both spellings on 0.4 and the legacy one on 0.3, while
+     * reading `remote.settings` as a property throws on 0.4 when the namespace
+     * key was not injected. Keeping only `remote` in inject lets the plugin
+     * activate on both lines; the settings fallback is resolved lazily.
+     */
+    function remoteSettings(ctx) {
+      for (const key of ['remote:settings', 'remote.settings']) {
+        try {
+          const svc = ctx.get?.(key);
+          if (svc && typeof svc.describe === 'function') return svc;
+        } catch {
+          // try the next spelling
+        }
+      }
+      try {
+        const remote = ctx.get?.('remote');
+        const svc = remote?.settings;
+        if (svc && typeof svc.describe === 'function') return svc;
+      } catch {
+        // namespace is not available in this host
+      }
+      return undefined;
+    }
+
     function readHintPayload(raw) {
       try {
         const parsed = JSON.parse(raw);
@@ -874,11 +902,10 @@ window.__ModuleLoader__.load({
     // ───────────────────────────── plugin entry ─────────────────────────────
 
     return {
-      inject: ['slots', 'remote', 'remote.settings'],
-      __test: { clipSuffix, historySuffix, cycleIndex, hintLabel },
+      inject: ['slots', 'remote'],
+      __test: { clipSuffix, historySuffix, cycleIndex, hintLabel, remoteSettings },
       apply(ctx) {
-        const remote = ctx.get('remote');
-        const readSettings = () => remote?.settings;
+        const readSettings = () => remoteSettings(ctx);
         ctx.slots.inject('conversation.input.overlay', () =>
           ctx.slots.register(
             {

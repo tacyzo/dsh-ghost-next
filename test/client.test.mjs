@@ -11,12 +11,14 @@ globalThis.window = {
 };
 await import('../client.js');
 const client = registered.factory(() => ({}));
-const { clipSuffix, historySuffix, cycleIndex, hintLabel } = client.__test;
+const { clipSuffix, historySuffix, cycleIndex, hintLabel, remoteSettings } = client.__test;
 
 test('client module registers with the package id and exports a factory', () => {
   assert.equal(registered.id, 'dsh-ghost-next');
   assert.equal(typeof client.apply, 'function');
-  assert.deepEqual(client.inject.slice(0, 1), ['slots']);
+  // Only base services common to DSH 0.3 and 0.4 are hard dependencies; the
+  // version-specific settings namespace key is resolved lazily.
+  assert.deepEqual(client.inject, ['slots', 'remote']);
 });
 
 test('client.apply registers the composer overlay, settings page and bundle config panel', () => {
@@ -82,4 +84,31 @@ test('history prefix helper matches newest strict prefix', () => {
   assert.equal(historySuffix(history, '帮我看看'), '这个报错');
   assert.equal(historySuffix(history, '帮我看看这个报错'), null);
   assert.equal(historySuffix(history, ''), null);
+});
+
+test('remote settings resolve across DSH 0.3 legacy and DSH 0.4 colon service keys', () => {
+  const svc = { describe: async () => ({ ok: true, value: { namespaces: [] } }) };
+  // DSH 0.4: the supported colon key works without injecting it.
+  assert.equal(remoteSettings({ get: (key) => (key === 'remote:settings' ? svc : undefined) }), svc);
+  // DSH 0.3: legacy dotted key.
+  assert.equal(remoteSettings({ get: (key) => (key === 'remote.settings' ? svc : undefined) }), svc);
+  // Old remote object shape (and the unit-test mock).
+  assert.equal(remoteSettings({ get: (key) => (key === 'remote' ? { settings: svc } : undefined) }), svc);
+  // DSH 0.4 throws if remote.settings is read as a property without the
+  // namespace inject; lazy resolution must try ctx.get first and never throw.
+  const strict04 = {
+    get(key) {
+      if (key === 'remote') {
+        return {
+          get settings() {
+            throw new Error('cannot get property "remote:settings" without inject');
+          },
+        };
+      }
+      if (key === 'remote:settings') return svc;
+      return undefined;
+    },
+  };
+  assert.equal(remoteSettings(strict04), svc);
+  assert.equal(remoteSettings({ get: () => undefined }), undefined);
 });

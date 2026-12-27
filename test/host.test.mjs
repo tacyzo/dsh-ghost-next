@@ -46,17 +46,22 @@ async function waitFor(check, ms = 2500) {
   return false;
 }
 
-function makeHarness(reply) {
+function makeHarness(reply, options = {}) {
   // Fresh mirror for every scenario so restored cache state cannot leak between tests.
   rmSync(join(home, 'ghost-next', 'cache.json'), { force: true });
   const listeners = new Map();
   const updates = [];
   const routes = new Map();
   const sessions = new Map();
+  const requests = [];
+  const disposers = [];
+  const effectLabels = [];
+  let disposed = false;
   let calls = 0;
   const llm = {
-    stream() {
+    stream(request) {
       calls += 1;
+      requests.push(request);
       const out = typeof reply === 'function' ? reply() : reply;
       if (out && typeof out[Symbol.asyncIterator] === 'function') return out;
       return (async function* () {
@@ -84,12 +89,24 @@ function makeHarness(reply) {
     on(name, fn) {
       if (!listeners.has(name)) listeners.set(name, []);
       listeners.get(name).push(fn);
-      return () => {};
+      return () => {
+        const list = listeners.get(name);
+        if (!list) return;
+        const index = list.indexOf(fn);
+        if (index >= 0) list.splice(index, 1);
+      };
     },
     get(name) {
       if (name === 'llm') return llm;
       if (name === 'sessions') return ctx.sessions;
+      if (name === 'sessionProjections') return options.projections;
       return undefined;
+    },
+    effect(execute, label) {
+      effectLabels.push(label);
+      const disposer = execute();
+      if (typeof disposer === 'function') disposers.push(disposer);
+      return () => {};
     },
     inject(deps, cb) {
       if (Array.isArray(deps) && deps.includes('webServer')) {
@@ -97,13 +114,16 @@ function makeHarness(reply) {
           webServer: {
             register(route) {
               routes.set(route.path, route.handler);
-              return () => {};
+              return () => {
+                if (routes.get(route.path) === route.handler) routes.delete(route.path);
+              };
             },
           },
           connection: { admit: () => undefined },
           effect: (fn) => {
             try {
-              fn();
+              const disposer = fn();
+              if (typeof disposer === 'function') disposers.push(disposer);
             } catch {
               // ignore
             }
@@ -114,9 +134,30 @@ function makeHarness(reply) {
       }
     },
   };
+  if (options.directProjectionThrows) {
+    Object.defineProperty(ctx, 'sessionProjections', {
+      configurable: true,
+      get() {
+        throw new Error('cannot get property "sessionProjections" without inject');
+      },
+    });
+  }
   apply(ctx, {});
   const emit = (event, session) => {
-    for (const fn of listeners.get('session/event') ?? []) fn(session, event);
+    if (disposed) return;
+    for (const fn of [...(listeners.get('session/event') ?? [])]) fn(session, event);
+  };
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    while (disposers.length > 0) {
+      const fn = disposers.pop();
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
   };
   const call = async (path, method, query = '', body) => {
     const handler = routes.get(path);
@@ -132,7 +173,7 @@ function makeHarness(reply) {
     }
     return { status: res.status, body: res.body, json };
   };
-  return { updates, emit, calls: () => calls, sessions, routes, call };
+  return { updates, emit, calls: () => calls, sessions, routes, call, requests, effects: effectLabels, dispose };
 }
 
 function makeSession(id = 's-test') {
@@ -333,4 +374,35 @@ test('sanitizeSettingsPatch keeps only known fields with ranges', () => {
   assert.deepEqual(sanitizeSettingsPatch({ typewriterMs: 'fast' }), {});
   assert.deepEqual(sanitizeSettingsPatch({ maxInlineChars: 999 }), { maxInlineChars: 200 });
   assert.deepEqual(sanitizeSettingsPatch({ maxInlineChars: 0 }), { maxInlineChars: 4 });
+});
+
+test('DSH 0.4: optional projections are read via ctx.get even when direct property access throws', async () => {
+  const projections = {
+    stateOf(session, key) {
+      if (key === 'goal') return { current: { goal: { objective: '把 Ghost Next 兼容性修好' } } };
+      if (key === 'title') return '兼容性回归';
+      if (key === 'todos') return [{ content: '更新 engines.dsh 范围', status: 'in_progress' }];
+      return undefined;
+    },
+  };
+  const h = makeHarness('继续验证', { projections, directProjectionThrows: true });
+  const session = makeSession('s-04-projection');
+  h.emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }, session);
+  assert.ok(await waitFor(() => h.requests.length > 0));
+  const prompt = h.requests[0].messages[0].content.map((b) => b.text).join('\n');
+  assert.ok(prompt.includes('Main goal: 把 Ghost Next 兼容性修好'));
+  assert.ok(prompt.includes('Session topic: 兼容性回归'));
+  assert.ok(prompt.includes('更新 engines.dsh 范围'));
+  h.dispose();
+});
+
+test('lifecycle cleanup is registered through ctx.effect and removes routes and listeners on dispose', async () => {
+  const h = makeHarness('一句');
+  assert.ok(h.routes.has('/ghost-next/state'));
+  assert.ok(h.effects.includes('ghost-next: lifecycle'), 'host registered a Cordis effect for teardown');
+  h.dispose();
+  assert.equal(h.routes.has('/ghost-next/state'), false);
+  h.emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }, makeSession('s-after-dispose'));
+  await sleep(80);
+  assert.equal(h.calls(), 0);
 });
